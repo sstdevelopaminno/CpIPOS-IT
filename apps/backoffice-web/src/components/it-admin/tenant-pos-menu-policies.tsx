@@ -142,7 +142,8 @@ export function TenantPosMenuPolicies({ tenantId, storeName }: {
   }
   return <div className={styles.root}>
     <header className={styles.header}><div>
-      <strong>เปิด–ปิดเมนูหลักและเมนูย่อย</strong>
+      <strong>เปิด–ปิดเมนูหลักและเมนูย่อย POS (หน้าร้าน)</strong>
+      <p>สวิตช์ชุดนี้ควบคุม POS โดยตรง ไม่ใช่เมนู CRM ของ Customer Portal</p>
       <p>สีเขียว = IT อนุญาตและแพ็กเกจรองรับทุกสาขา • สีเทา = IT สั่งปิด หรือแพ็กเกจ/สิทธิ์สาขาล็อก • สิทธิ์พนักงานรายคนตรวจแยก</p>
     </div><button type="button" className={styles.refresh} disabled={busy !== null}
       onClick={() => { setLoading(true); void load(); }}>รีเฟรช</button></header>
@@ -171,6 +172,6 @@ export function TenantPosMenuPolicies({ tenantId, storeName }: {
       </section>)}
     {data?.is_custom ? <p className={styles.note}><a href={`/tenants/${encodeURIComponent(tenantId)}/currency`}>ตั้งค่าสกุลเงิน (CUSTOM) → ตรวจสอบบิลค้างและอนุมัติ THB / LAK โดย IT</a></p> : null}
     {data?.is_custom ? <p className={styles.note}>CUSTOM ใช้การซ่อนเมนูแบบอนุญาตเฉพาะรายการที่ IT เปิด (Explicit Allow) โดยเมนูแม่ต้องเปิดก่อนเมนูลูก และยังต้องตรวจสิทธิ์ฟีเจอร์/สาขาด้วย</p> : null}
-    <p className={styles.note}>สวิตช์แสดงคำสั่ง IT (เปิด IT/ปิด) ส่วนข้อความด้านซ้ายแสดงสิทธิ์ที่ POS ใช้งานได้จริง หากแพ็กเกจยังไม่รองรับต้องเปิดสิทธิ์แยกต่างหาก • <a href={`/tenants/${encodeURIComponent(tenantId)}/features`}>ตรวจสิทธิ์ฟีเจอร์และ Sales Modes ของร้านนี้</a> • เมนูทั่วไปยังเป็น navigation lock ตามเดิม แต่ <strong>CpiPOS AI</strong> เป็น policy lock แบบบังคับ: เมื่อปิดจะบล็อกหน้า AI และ API ของ AI สำหรับร้านนั้นด้วย • POS อ่านสถานะใหม่เมื่อกลับเข้าแท็บ</p>
+    <p className={styles.note}>สวิตช์แสดงคำสั่ง IT (เปิด IT/ปิด) ส่วนข้อความด้านซ้ายแสดงสิทธิ์ที่ POS ใช้งานได้จริง หากแพ็กเกจยังไม่รองรับต้องเปิดสิทธิ์แยกต่างหาก • <a href={`/tenants/${encodeURIComponent(tenantId)}/features`}>ตรวจสิทธิ์ฟีเจอร์และ Sales Modes ของร้านนี้</a> • แพ็กเกจทั่วไปยังเป็น navigation lock ตามเดิม ส่วน CUSTOM ซ่อนเมนูที่ไม่ได้เปิดและตรวจสิทธิ์หน้าตามนโยบาย แต่ <strong>CpiPOS AI</strong> เป็น policy lock แบบบังคับ: เมื่อปิดจะบล็อกหน้า AI และ API ของ AI สำหรับร้านนั้นด้วย • POS อ่านสถานะใหม่เมื่อกลับเข้าแท็บ</p>
   </div>;
 }

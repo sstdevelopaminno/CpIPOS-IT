@@ -77,3 +77,11 @@ describe("IT ↔ POS single-source menu policy", () => {
     expect(ui).toContain("สิทธิ์พนักงานรายคนตรวจแยก");
   });
 });
+
+describe("CUSTOM compatibility",()=>{
+ it("uses explicit allow for CUSTOM legacy clients and separates CRM controls",()=>{
+  expect(legacy).toContain('isCustom && !fullQa && key !== "finance" ? byKey.get(COMPAT_KEYS[key]) === true');
+  expect(legacy).toContain('toLegacy(rows, isCustom, fullQa)');
+  expect(ui).toContain("สวิตช์ชุดนี้ควบคุม POS โดยตรง ไม่ใช่เมนู CRM");
+ });
+});

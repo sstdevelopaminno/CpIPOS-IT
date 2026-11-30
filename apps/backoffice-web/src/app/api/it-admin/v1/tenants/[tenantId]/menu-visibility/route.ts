@@ -6,10 +6,11 @@ import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
 import { guardItAdminError, parseTenantParam, requireItAdmin } from "@/lib/it-admin-guard";
 import { POS_MENU_GROUPS, POS_MENU_POLICY_KEYS, normalizePosMenuVisibility } from "@/lib/pos-menu-visibility";
+import { getItQaMode } from "@/lib/server/internal-it-test-store";
 import { enforceRateLimit } from "@/lib/server/rate-limit";
 
 export const dynamic = "force-dynamic";
-type ContractRow = { id: string; updated_at: string; status: string };
+type ContractRow = { id: string; updated_at: string; status: string; package_id: string | null };
 type RequestBody = { visibility?: Record<string, unknown>; expected_updated_at?: unknown };
 type PolicyRow = { menu_key: string; is_enabled: boolean; updated_at: string };
 const COMPAT_KEYS: Record<string, string> = {
@@ -32,10 +33,10 @@ const COMPAT_KEYS: Record<string, string> = {
   display: "settings.display", receipt_alerts: "settings.order_kitchen",
   table_qr: "settings.table_qr"
 };
-function toLegacy(rows: PolicyRow[]) {
+function toLegacy(rows: PolicyRow[], isCustom: boolean, fullQa: boolean) {
   const byKey = new Map(rows.map(row => [row.menu_key, row.is_enabled]));
   return Object.fromEntries(POS_MENU_POLICY_KEYS.map(key => [
-    key, key === "shift" ? true : byKey.get(COMPAT_KEYS[key]) !== false
+    key, key === "shift" ? true : isCustom && !fullQa && key !== "finance" ? byKey.get(COMPAT_KEYS[key]) === true : byKey.get(COMPAT_KEYS[key]) !== false
   ]));
 }
 function version(rows: PolicyRow[], contractUpdatedAt: string) {
@@ -44,24 +45,28 @@ function version(rows: PolicyRow[], contractUpdatedAt: string) {
 async function load(admin: Awaited<ReturnType<typeof requireItAdmin>>, tenantId: string) {
   const [contract, policies] = await Promise.all([
     admin.supabase.from("tenant_subscription_contracts")
-      .select("id,updated_at,status").eq("tenant_id", tenantId)
+      .select("id,updated_at,status,package_id").eq("tenant_id", tenantId)
       .order("created_at", { ascending: false }).limit(1).maybeSingle<ContractRow>(),
     admin.supabase.from("tenant_pos_menu_policies").select("menu_key,is_enabled,updated_at")
       .eq("tenant_id", tenantId).returns<PolicyRow[]>()
   ]);
   if (contract.error) throw contract.error;
   if (policies.error) throw policies.error;
-  return { contract: contract.data, rows: policies.data ?? [] };
+  const pkg = contract.data?.package_id ? await admin.supabase.from("subscription_packages").select("code").eq("id",contract.data.package_id).maybeSingle<{code:string}>() : {data:null,error:null};
+  if(pkg.error)throw pkg.error;
+  const fullQa = await getItQaMode(admin, tenantId) === "full";
+  const isCustom = fullQa || String(pkg.data?.code ?? "").toLowerCase() === "custom";
+  return { contract: contract.data, rows: policies.data ?? [], isCustom, fullQa };
 }
 
 export async function GET(_request: Request, context: { params: Promise<{ tenantId: string }> }) {
   try {
     const admin = await requireItAdmin();
     const tenantId = parseTenantParam((await context.params).tenantId);
-    const { contract, rows } = await load(admin, tenantId);
+    const { contract, rows, isCustom, fullQa } = await load(admin, tenantId);
     if (!contract) return fail("contract_required", "ร้านนี้ยังไม่มีสัญญาแพ็กเกจให้ตั้งค่านโยบายเมนู", 409);
     const response = ok({
-      groups: POS_MENU_GROUPS, visibility: toLegacy(rows),
+      groups: POS_MENU_GROUPS, visibility: toLegacy(rows, isCustom, fullQa),
       updated_at: version(rows, contract.updated_at), contract_status: contract.status
     });
     response.headers.set("cache-control", "private, no-store");
@@ -88,12 +93,12 @@ export async function PUT(request: Request, context: { params: Promise<{ tenantI
       typeof body.expected_updated_at !== "string" || !body.expected_updated_at) {
       return fail("invalid_menu_value", "สถานะเมนูและเวอร์ชันต้องถูกต้อง", 422);
     }
-    const { contract, rows } = await load(admin, tenantId);
+    const { contract, rows, isCustom, fullQa } = await load(admin, tenantId);
     if (!contract) return fail("contract_required", "ไม่พบสัญญาร้านนี้", 409);
     if (version(rows, contract.updated_at) !== body.expected_updated_at) {
       return fail("menu_policy_conflict", "ข้อมูลถูกเปลี่ยน กรุณารีเฟรชแล้วบันทึกใหม่", 409);
     }
-    const before = toLegacy(rows);
+    const before = toLegacy(rows, isCustom, fullQa);
     const after = normalizePosMenuVisibility({ ...before, ...body.visibility });
     after.shift = true;
     const now = new Date().toISOString();
