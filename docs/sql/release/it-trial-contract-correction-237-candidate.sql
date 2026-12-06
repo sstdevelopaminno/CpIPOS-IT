@@ -227,12 +227,17 @@ begin
   ) then raise exception 'trial_correction_forbidden'; end if;
   if v_reason is null or length(v_reason)<4 or p_start is null or p_end is null
     or p_start>v_now or p_end<=p_start then raise exception 'trial_correction_invalid_window_or_reason'; end if;
+  -- Match the existing settlement lock order: tenant -> lifecycle -> contract.
+  -- Never lock a payment request after these rows; settlement locks it first.
+  perform 1 from public.tenants t where t.id=p_tenant and t.is_active for update;
+  if not found then raise exception 'trial_correction_requires_evidence_review'; end if;
+  select * into l from public.tenant_data_lifecycle where tenant_id=p_tenant for update;
+  if not found then raise exception 'trial_correction_requires_evidence_review'; end if;
   select * into c from public.tenant_subscription_contracts
     where id=p_contract and tenant_id=p_tenant for update;
   if not found or c.status<>'trial' then raise exception 'trial_contract_required'; end if;
   if c.updated_at is distinct from p_expected_updated_at then raise exception 'trial_contract_conflict'; end if;
-  select * into l from public.tenant_data_lifecycle where tenant_id=p_tenant for update;
-  if not found or not exists(select 1 from public.tenants t where t.id=p_tenant and t.is_active and t.package_id=c.package_id)
+  if not exists(select 1 from public.tenants t where t.id=p_tenant and t.is_active and t.package_id=c.package_id)
     or exists(select 1 from public.tenant_subscription_contracts x where x.tenant_id=p_tenant and x.id<>c.id)
     or l.lifecycle_status not in ('trial','expired')
     or l.data_home<>'primary' or l.desired_data_home<>'primary' or l.migration_status<>'idle'
