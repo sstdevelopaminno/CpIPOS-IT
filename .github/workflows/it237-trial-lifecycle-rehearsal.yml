@@ -6,6 +6,8 @@ on:
       - 'docs/sql/tests/it-trial-contract-correction-237-rehearsal.sql'
       - 'docs/sql/tests/it237-real-settlement-rpc-fixture.sql'
       - 'docs/sql/tests/it237-it-support-role-parity.sql'
+      - 'docs/sql/tests/it237-historical-atomic-repair-rehearsal.sql'
+      - 'docs/sql/release/it237-historical-atomic-repair-candidate.sql'
       - 'docs/sql/release/it237-it-support-role-parity-candidate.sql'
       - 'supabase/migrations/*_it237_it_support_role_parity.sql'
       - 'supabase/migrations/*it_trial_contract_correction_237.sql'
@@ -233,3 +235,20 @@ jobs:
             echo "IT237_P2_CLI_GENERATED_MIGRATION=${generated[0]}"
             sha256sum "${generated[0]}"
           fi
+
+      - name: Draft historical repair and retention scheduler rehearsal
+        shell: bash
+        run: |
+          set -euo pipefail
+          scheduler="$RUNNER_TEMP/it237-schedulers.sql"
+          python3 - "$scheduler" <<'PY'
+          import pathlib, sys
+          s = pathlib.Path("supabase/migrations/20261114092000_paid_two_unpaid_months_grace_and_thirty_day_retention.sql").read_text()
+          parts = []
+          for name in ("refresh_tenant_deletion_reviews", "refresh_subscription_billing_lifecycle"):
+              start = s.index("CREATE OR REPLACE FUNCTION app." + name + "(")
+              stop = s.index("$function$;", start) + len("$function$;")
+              parts.append(s[start:stop])
+          pathlib.Path(sys.argv[1]).write_text("\n\n".join(parts) + "\n")
+          PY
+          psql -v ON_ERROR_STOP=1 -v scheduler_file="$scheduler" -f docs/sql/tests/it237-historical-atomic-repair-rehearsal.sql
