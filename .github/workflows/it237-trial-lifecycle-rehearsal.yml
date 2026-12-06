@@ -4,6 +4,7 @@ on:
     paths:
       - 'docs/sql/release/it-trial-contract-correction-237-candidate.sql'
       - 'docs/sql/tests/it-trial-contract-correction-237-rehearsal.sql'
+      - 'docs/sql/tests/it237-real-settlement-rpc-fixture.sql'
       - 'supabase/migrations/*it_trial_contract_correction_237.sql'
       - '.github/workflows/it237-trial-lifecycle-rehearsal.yml'
   workflow_dispatch:
@@ -141,3 +142,65 @@ jobs:
           fingerprint it237_restored > "$RUNNER_TEMP/it237-after"
           diff -u "$RUNNER_TEMP/it237-before" "$RUNNER_TEMP/it237-after"
           echo IT237_SYNTHETIC_BACKUP_RESTORE_FINGERPRINT_PASS
+
+      - name: Execute real settlement RPC and concurrent correction with synthetic explicit-cycle evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -f docs/sql/tests/it237-real-settlement-rpc-fixture.sql
+          psql -v ON_ERROR_STOP=1 > "$RUNNER_TEMP/it237-real-settlement.log" 2>&1 <<'SQL' &
+          begin;
+          set local role service_role;
+          select public.settle_subscription_payment('40000000-0000-0000-0000-000000000005','00000000-0000-0000-0000-000000000001','fixture-actual-rpc',now(),1500,'fixture');
+          select pg_advisory_xact_lock(238);
+          select pg_sleep(5);
+          commit;
+          SQL
+          holder=$!
+          trap 'kill "$holder" 2>/dev/null || true' EXIT
+          ready=0
+          for attempt in {1..40}; do
+            if [[ "$(psql -Atc "select count(*) from pg_locks where locktype='advisory' and objid=238 and granted")" == 1 ]]; then ready=1; break; fi
+            sleep 0.1
+          done
+          if [[ "$ready" != 1 ]]; then cat "$RUNNER_TEMP/it237-real-settlement.log"; exit 1; fi
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          set statement_timeout='15s';
+          set role service_role;
+          do $race$
+          begin
+            begin
+              perform public.it_correct_trial_contract_dates_v1('10000000-0000-0000-0000-000000000005','30000000-0000-0000-0000-000000000005','00000000-0000-0000-0000-000000000001','2026-01-01',now()-interval '5 days',now()+interval '7 days','actual settlement race');
+              raise exception 'expected trial denial after real settlement';
+            exception when others then
+              if sqlerrm<>'trial_contract_required' then raise; end if;
+            end;
+          end $race$;
+          SQL
+          wait "$holder"
+          cat "$RUNNER_TEMP/it237-real-settlement.log"
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          create temporary table real_paid_snapshot as
+          select (select to_jsonb(s) from public.tenant_subscription_settlements s where s.payment_request_id='40000000-0000-0000-0000-000000000005') settlement,
+          (select to_jsonb(r) from public.tenant_subscription_receipts r where r.payment_request_id='40000000-0000-0000-0000-000000000005') receipt;
+          set role service_role;
+          do $replay$
+          declare r jsonb;
+          begin
+            r:=public.settle_subscription_payment('40000000-0000-0000-0000-000000000005','00000000-0000-0000-0000-000000000001','fixture-actual-rpc',now(),1500,'fixture replay');
+            if r->>'already_settled' is distinct from 'true' then raise exception 'real settlement replay failed'; end if;
+          end $replay$;
+          reset role;
+          do $check$
+          begin
+            if (select count(*) from public.tenant_subscription_settlements where payment_request_id='40000000-0000-0000-0000-000000000005')<>1
+            or (select count(*) from public.tenant_subscription_receipts where payment_request_id='40000000-0000-0000-0000-000000000005')<>1
+            or not exists(select 1 from public.tenant_subscription_payment_requests where id='40000000-0000-0000-0000-000000000005' and status='approved')
+            or not exists(select 1 from public.tenant_billing_cycles where id='50000000-0000-0000-0000-000000000005' and status='paid' and amount_paid=1500)
+            or not exists(select 1 from public.tenant_subscription_runtime where tenant_id='10000000-0000-0000-0000-000000000005' and lifecycle_status='active' and not access_locked)
+            or not exists(select 1 from public.tenant_subscription_contracts where tenant_id='10000000-0000-0000-0000-000000000005' and status='active' and metadata->'sales_modes'->>'retail_wholesale'='true')
+            or exists(select 1 from real_paid_snapshot b where b.settlement is distinct from (select to_jsonb(s) from public.tenant_subscription_settlements s where s.payment_request_id='40000000-0000-0000-0000-000000000005') or b.receipt is distinct from (select to_jsonb(r) from public.tenant_subscription_receipts r where r.payment_request_id='40000000-0000-0000-0000-000000000005'))
+            then raise exception 'real settlement invariant failed'; end if;
+          end $check$;
+          SQL
+          echo IT237_REAL_SETTLEMENT_EXPLICIT_CYCLE_CONCURRENCY_REPLAY_PASS
