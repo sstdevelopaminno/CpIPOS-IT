@@ -6,12 +6,15 @@ create table public.tenant_subscription_support_requests(tenant_id uuid,billing_
 create table public.mdm_devices(tenant_id uuid,is_device_owner boolean,enrollment_mode text);
 -- This dependency is stubbed only for the scheduler retention regression.
 -- The full production billing cycle creation/sync path is NOT covered here.
-create function app.ensure_tenant_subscription_billing_cycle(uuid,timestamptz) returns jsonb language sql as $$select '{"created":false}'::jsonb$$;
+create function app.ensure_tenant_subscription_billing_cycle(uuid,timestamptz) returns jsonb language sql as $
+select jsonb_build_object('created',false,'reason',case when exists(select 1 from public.tenant_data_lifecycle l where l.tenant_id=$1 and l.lock_reason='tenant_deletion_confirmed') then 'tenant_deletion_confirmed' else 'fixture_dependency_not_exercised' end)
+$;
 grant select on public.tenant_subscription_receipts,public.tenant_subscription_support_requests,public.audit_logs to service_role;
 grant update on public.tenant_lifecycle_deletion_reviews,public.tenant_billing_cycles to service_role;
 -- Exact repository functions extracted by the CI runner, with registered suspended-review overlay.
 \i :scheduler_file
 \i supabase/migrations/20261114160500_review_suspended_tenants_after_retention.sql
+\i supabase/migrations/20261114161500_preserve_confirmed_offboarding_lock_during_billing.sql
 \i docs/sql/release/it237-historical-atomic-repair-candidate.sql
 begin;
 -- Historical fixture: make all five marker timestamps agree with authoritative contract.
@@ -55,9 +58,12 @@ begin
  if exists(select 1 from repair_snapshot s join public.tenant_subscription_contracts c using(tenant_id) join public.tenant_billing_cycles b using(tenant_id) where to_jsonb(c) is distinct from s.contract or to_jsonb(b) is distinct from s.cycle) then raise exception 'historical repair modified financial evidence'; end if;
 end $check$;
 -- Scheduler must lock expired trial access without shortening the approved floor.
+-- Preserve the existing offboarding lock when exercising the patched scheduler.
+update public.tenant_data_lifecycle set lifecycle_status='expired',access_locked=true,lock_reason='tenant_deletion_confirmed',subscription_expires_at=now()-interval '1 day' where tenant_id='10000000-0000-0000-0000-000000000002';
 select app.refresh_subscription_billing_lifecycle((select trial_end+interval '9 days' from repair_snapshot));
 do $scheduler$
 begin
+ if not exists(select 1 from public.tenant_data_lifecycle where tenant_id='10000000-0000-0000-0000-000000000002' and access_locked and lock_reason='tenant_deletion_confirmed') then raise exception 'confirmed offboarding lock lost'; end if;
  if not exists(select 1 from repair_snapshot s join public.tenant_data_lifecycle l using(tenant_id) join public.tenant_lifecycle_deletion_reviews d using(tenant_id) where l.lifecycle_status='expired' and l.access_locked and l.retention_until=s.floor and d.deletion_review_at=s.floor and d.review_status='retention_window') then raise exception 'retention floor lost after refresh'; end if;
  if exists(select 1 from repair_snapshot s join public.tenant_subscription_support_requests r using(tenant_id) where r.reason_code='trial_deletion_review_due') then raise exception 'premature review notification'; end if;
 end $scheduler$;
