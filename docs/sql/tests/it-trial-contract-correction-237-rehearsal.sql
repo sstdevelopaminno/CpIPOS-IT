@@ -82,3 +82,26 @@ begin
 end $$;
 reset role;
 \echo IT237_TRIAL_RUNTIME_AND_PAID_EVIDENCE_GUARDS_PASS
+
+-- Existing paid reconciliation may adjust service period, but not the
+-- immutable settlement/receipt facts. Use a separate paid fixture.
+insert into public.tenant_subscription_contracts select '30000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000001','active',now()-interval '5 days',now()+interval '25 days','monthly',1500,'{}','2026-01-01';
+insert into public.tenant_data_lifecycle(tenant_id,lifecycle_status,first_package_started_at,current_package_started_at,subscription_expires_at) values('10000000-0000-0000-0000-000000000002','active',now()-interval '5 days',now()-interval '5 days',now()+interval '25 days');
+insert into public.tenant_billing_cycles(id,tenant_id,package_id,status,amount_paid,amount_due,period_start,period_end,created_at,metadata) values('50000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000001','paid',1500,1500,current_date-6,current_date+24,now(),'{}');
+insert into public.tenant_subscription_settlements values('60000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000001','50000000-0000-0000-0000-000000000002',now(),1500,'fixture-bank-reference');
+insert into public.tenant_subscription_receipts values('70000000-0000-0000-0000-000000000002','50000000-0000-0000-0000-000000000002',now(),'{"period_start":"2026-01-01","period_end":"2026-02-01"}','FIXTURE-001',1500);
+create temporary table immutable_paid_before as select (select to_jsonb(s) from public.tenant_subscription_settlements s where s.id='60000000-0000-0000-0000-000000000002') settlement,(select to_jsonb(r) from public.tenant_subscription_receipts r where r.id='70000000-0000-0000-0000-000000000002') receipt;
+set role service_role;
+select app.reconcile_subscription_billing_period_to_contract('30000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000001','paid fixture period correction');
+reset role;
+do $$
+begin
+ if exists(select 1 from immutable_paid_before b where b.settlement is distinct from (select to_jsonb(s) from public.tenant_subscription_settlements s where s.id='60000000-0000-0000-0000-000000000002') or b.receipt is distinct from (select to_jsonb(r) from public.tenant_subscription_receipts r where r.id='70000000-0000-0000-0000-000000000002')) then raise exception 'immutable paid records mutated'; end if;
+ if not exists(select 1 from public.tenant_subscription_receipt_annotations where receipt_id='70000000-0000-0000-0000-000000000002') then raise exception 'paid correction annotation missing'; end if;
+end $$;
+\echo IT237_PAID_SETTLEMENT_RECEIPT_IMMUTABILITY_PASS
+-- Third tenant is used by two independent psql connections. This exercises
+-- lock order and post-commit evidence recheck, not the full settlement RPC.
+insert into public.tenants values('10000000-0000-0000-0000-000000000003','20000000-0000-0000-0000-000000000001',true);
+insert into public.tenant_subscription_contracts select '30000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000003','20000000-0000-0000-0000-000000000001','trial',now()-interval '5 days',now()+interval '2 days','monthly',1500,'{}','2026-01-01';
+insert into public.tenant_data_lifecycle(tenant_id,lifecycle_status,trial_started_at,trial_expires_at) values('10000000-0000-0000-0000-000000000003','trial',now()-interval '5 days',now()+interval '2 days');
