@@ -1,0 +1,110 @@
+name: IT237 trial lifecycle disposable rehearsal
+on:
+  pull_request:
+    paths:
+      - 'docs/sql/release/it-trial-contract-correction-237-candidate.sql'
+      - 'docs/sql/tests/it-trial-contract-correction-237-rehearsal.sql'
+      - 'supabase/migrations/*it_trial_contract_correction_237.sql'
+      - '.github/workflows/it237-trial-lifecycle-rehearsal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-only
+          POSTGRES_DB: it237_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d it237_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-only
+      PGDATABASE: it237_fixture
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Candidate or exact registered SQL runtime rehearsal
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=docs/sql/release/it-trial-contract-correction-237-candidate.sql
+          shopt -s nullglob
+          registered=(supabase/migrations/*_it_trial_contract_correction_237.sql)
+          if (( ${#registered[@]} > 1 )); then exit 1; fi
+          if (( ${#registered[@]} == 1 )); then
+            cmp "$candidate" "${registered[0]}"
+            candidate="${registered[0]}"
+            echo IT237_REGISTERED_MIGRATION_BYTES_MATCH
+          else
+            echo IT237_CANDIDATE_ONLY_NOT_REGISTERED
+          fi
+          psql -v ON_ERROR_STOP=1 -v migration_file="$candidate" -f docs/sql/tests/it-trial-contract-correction-237-rehearsal.sql
+      - name: Independent transaction settlement-order race fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 > "$RUNNER_TEMP/it237-holder.log" 2>&1 <<'SQL' &
+          begin;
+          select id from public.tenants where id='10000000-0000-0000-0000-000000000003' for update;
+          select tenant_id from public.tenant_data_lifecycle where tenant_id='10000000-0000-0000-0000-000000000003' for update;
+          select id from public.tenant_subscription_contracts where id='30000000-0000-0000-0000-000000000003' for update;
+          select pg_advisory_xact_lock(237);
+          select pg_sleep(5);
+          insert into public.tenant_subscription_payment_requests values('40000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000003');
+          update public.tenant_subscription_contracts set status='active',updated_at=clock_timestamp() where id='30000000-0000-0000-0000-000000000003';
+          update public.tenant_data_lifecycle set lifecycle_status='active',first_package_started_at=now(),current_package_started_at=now(),subscription_expires_at=now()+interval '1 month' where tenant_id='10000000-0000-0000-0000-000000000003';
+          commit;
+          SQL
+          holder=$!
+          trap 'kill "$holder" 2>/dev/null || true' EXIT
+          ready=0
+          for attempt in {1..40}; do
+            if [[ "$(psql -Atc "select count(*) from pg_locks where locktype='advisory' and objid=237 and granted")" == 1 ]]; then ready=1; break; fi
+            sleep 0.1
+          done
+          [[ "$ready" == 1 ]]
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          set statement_timeout='15s';
+          set role service_role;
+          do $race$
+          begin
+            begin
+              perform public.it_correct_trial_contract_dates_v1('10000000-0000-0000-0000-000000000003','30000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001','2026-01-01',now()-interval '5 days',now()+interval '7 days','race fixture');
+              raise exception 'expected concurrent paid contract denial';
+            exception when others then
+              if sqlerrm<>'trial_contract_required' then raise; end if;
+            end;
+          end $race$;
+          SQL
+          wait "$holder"
+          cat "$RUNNER_TEMP/it237-holder.log"
+          echo IT237_SETTLEMENT_LOCK_ORDER_FIXTURE_PASS
+      - name: Generate migration identity with Supabase CLI (no remote database)
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          registered=(supabase/migrations/*_it_trial_contract_correction_237.sql)
+          if (( ${#registered[@]} == 1 )); then
+            echo "IT237_REGISTERED_MIGRATION=${registered[0]}"
+            exit 0
+          fi
+          work="$RUNNER_TEMP/it237-cli"
+          mkdir -p "$work/supabase/migrations"
+          cd "$work"
+          npx --yes supabase@2.79.0 migration new it_trial_contract_correction_237
+          generated=(supabase/migrations/*_it_trial_contract_correction_237.sql)
+          [[ "${#generated[@]}" == 1 ]]
+          cp "$GITHUB_WORKSPACE/docs/sql/release/it-trial-contract-correction-237-candidate.sql" "${generated[0]}"
+          echo "IT237_CLI_GENERATED_MIGRATION=${generated[0]}"
+          sha256sum "${generated[0]}"
