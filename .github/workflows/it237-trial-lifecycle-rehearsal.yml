@@ -5,6 +5,9 @@ on:
       - 'docs/sql/release/it-trial-contract-correction-237-candidate.sql'
       - 'docs/sql/tests/it-trial-contract-correction-237-rehearsal.sql'
       - 'docs/sql/tests/it237-real-settlement-rpc-fixture.sql'
+      - 'docs/sql/tests/it237-it-support-role-parity.sql'
+      - 'docs/sql/release/it237-it-support-role-parity-candidate.sql'
+      - 'supabase/migrations/*_it237_it_support_role_parity.sql'
       - 'supabase/migrations/*it_trial_contract_correction_237.sql'
       - '.github/workflows/it237-trial-lifecycle-rehearsal.yml'
   workflow_dispatch:
@@ -204,3 +207,29 @@ jobs:
           end $check$;
           SQL
           echo IT237_REAL_SETTLEMENT_EXPLICIT_CYCLE_CONCURRENCY_REPLAY_PASS
+
+      - name: IT Support role parity overlay and migration identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          candidate=docs/sql/release/it237-it-support-role-parity-candidate.sql
+          registered=(supabase/migrations/*_it237_it_support_role_parity.sql)
+          if (( ${#registered[@]} > 1 )); then exit 1; fi
+          if (( ${#registered[@]} == 1 )); then
+            cmp "$candidate" "${registered[0]}"
+            candidate="${registered[0]}"
+            echo IT237_P2_REGISTERED_BYTES_MATCH
+          fi
+          psql -v ON_ERROR_STOP=1 -v p2_file="$candidate" -f docs/sql/tests/it237-it-support-role-parity.sql
+          if (( ${#registered[@]} == 0 )); then
+            work="$RUNNER_TEMP/it237-p2-cli"
+            mkdir -p "$work/supabase/migrations"
+            cd "$work"
+            npx --yes supabase@2.79.0 migration new it237_it_support_role_parity
+            generated=(supabase/migrations/*_it237_it_support_role_parity.sql)
+            [[ "${#generated[@]}" == 1 ]]
+            cp "$GITHUB_WORKSPACE/docs/sql/release/it237-it-support-role-parity-candidate.sql" "${generated[0]}"
+            echo "IT237_P2_CLI_GENERATED_MIGRATION=${generated[0]}"
+            sha256sum "${generated[0]}"
+          fi
