@@ -105,3 +105,43 @@ end $$;
 insert into public.tenants values('10000000-0000-0000-0000-000000000003','20000000-0000-0000-0000-000000000001',true);
 insert into public.tenant_subscription_contracts select '30000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000003','20000000-0000-0000-0000-000000000001','trial',now()-interval '5 days',now()+interval '2 days','monthly',1500,'{}','2026-01-01';
 insert into public.tenant_data_lifecycle(tenant_id,lifecycle_status,trial_started_at,trial_expires_at) values('10000000-0000-0000-0000-000000000003','trial',now()-interval '5 days',now()+interval '2 days');
+
+-- Historical corruption: an unexpired trial has paid markers, an unpaid
+-- cycle, an erroneous deletion review and retention before the trial end.
+-- Generic correction must reject it atomically, not erase evidence.
+insert into public.tenants values('10000000-0000-0000-0000-000000000004','20000000-0000-0000-0000-000000000001',true);
+insert into public.tenant_subscription_contracts select '30000000-0000-0000-0000-000000000004','10000000-0000-0000-0000-000000000004','20000000-0000-0000-0000-000000000001','trial',now()-interval '5 days',now()+interval '20 days','monthly',1500,'{}','2026-01-01';
+insert into public.tenant_data_lifecycle(tenant_id,lifecycle_status,trial_started_at,trial_expires_at,first_package_started_at,current_package_started_at,subscription_expires_at,retention_until,archive_after)
+values('10000000-0000-0000-0000-000000000004','expired',now()-interval '5 days',now()+interval '20 days',now()-interval '5 days',now()-interval '5 days',now()+interval '20 days',now()+interval '2 days',now()+interval '10 days');
+insert into public.tenant_billing_cycles(id,tenant_id,package_id,status,amount_paid,amount_due,period_start,period_end,created_at,metadata)
+values('50000000-0000-0000-0000-000000000004','10000000-0000-0000-0000-000000000004','20000000-0000-0000-0000-000000000001','open',0,1500,current_date+20,current_date+50,now(),'{"source":"tenant_contract_admin_correction"}');
+insert into public.tenant_lifecycle_deletion_reviews values('10000000-0000-0000-0000-000000000004');
+insert into public.it_tenant_deletion_review_queue values('10000000-0000-0000-0000-000000000004');
+create temporary table historical_before as
+select (select to_jsonb(c) from public.tenant_subscription_contracts c where c.id='30000000-0000-0000-0000-000000000004') contract,
+(select to_jsonb(l) from public.tenant_data_lifecycle l where l.tenant_id='10000000-0000-0000-0000-000000000004') lifecycle,
+(select to_jsonb(r) from public.tenant_subscription_runtime r where r.tenant_id='10000000-0000-0000-0000-000000000004') runtime,
+(select to_jsonb(b) from public.tenant_billing_cycles b where b.id='50000000-0000-0000-0000-000000000004') cycle,
+(select count(*) from public.audit_logs) audit_count;
+set role service_role;
+do $historical$
+begin
+  begin
+    perform public.it_correct_trial_contract_dates_v1('10000000-0000-0000-0000-000000000004','30000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000001','2026-01-01',now()-interval '5 days',now()+interval '20 days','historical fixture');
+    raise exception 'expected evidence review denial';
+  exception when others then
+    if sqlerrm<>'trial_correction_requires_evidence_review' then raise; end if;
+  end;
+end $historical$;
+reset role;
+do $historical_snapshot$
+begin
+ if exists(select 1 from historical_before h where
+ h.contract is distinct from (select to_jsonb(c) from public.tenant_subscription_contracts c where c.id='30000000-0000-0000-0000-000000000004')
+ or h.lifecycle is distinct from (select to_jsonb(l) from public.tenant_data_lifecycle l where l.tenant_id='10000000-0000-0000-0000-000000000004')
+ or h.runtime is distinct from (select to_jsonb(r) from public.tenant_subscription_runtime r where r.tenant_id='10000000-0000-0000-0000-000000000004')
+ or h.cycle is distinct from (select to_jsonb(b) from public.tenant_billing_cycles b where b.id='50000000-0000-0000-0000-000000000004')
+ or h.audit_count<>(select count(*) from public.audit_logs)) then raise exception 'historical rejection mutated evidence'; end if;
+ if not exists(select 1 from public.tenant_lifecycle_deletion_reviews where tenant_id='10000000-0000-0000-0000-000000000004') or not exists(select 1 from public.it_tenant_deletion_review_queue where tenant_id='10000000-0000-0000-0000-000000000004') then raise exception 'historical review evidence lost'; end if;
+end $historical_snapshot$;
+\echo IT237_HISTORICAL_CORRUPTION_FAIL_CLOSED_PASS
