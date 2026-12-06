@@ -108,3 +108,36 @@ jobs:
           cp "$GITHUB_WORKSPACE/docs/sql/release/it-trial-contract-correction-237-candidate.sql" "${generated[0]}"
           echo "IT237_CLI_GENERATED_MIGRATION=${generated[0]}"
           sha256sum "${generated[0]}"
+
+      - name: Synthetic database backup and restore verification (not production)
+        shell: bash
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          dump="$RUNNER_TEMP/it237-fixture.dump"
+          docker exec "$POSTGRES_CONTAINER" pg_dump -U postgres -Fc it237_fixture > "$dump"
+          test -s "$dump"
+          sha256sum "$dump"
+          docker exec "$POSTGRES_CONTAINER" createdb -U postgres it237_restored
+          docker exec -i "$POSTGRES_CONTAINER" pg_restore -U postgres --exit-on-error -d it237_restored < "$dump"
+          fingerprint() {
+            psql -X -At -v ON_ERROR_STOP=1 -d "$1" <<'SQL'
+          select md5(coalesce(string_agg(to_jsonb(t)::text,E'\n' order by to_jsonb(t)::text),'')) from public.tenant_subscription_contracts t;
+          select md5(coalesce(string_agg(to_jsonb(t)::text,E'\n' order by to_jsonb(t)::text),'')) from public.tenant_data_lifecycle t;
+          select md5(coalesce(string_agg(to_jsonb(t)::text,E'\n' order by to_jsonb(t)::text),'')) from public.tenant_subscription_runtime t;
+          select md5(coalesce(string_agg(to_jsonb(t)::text,E'\n' order by to_jsonb(t)::text),'')) from public.tenant_billing_cycles t;
+          select md5(coalesce(string_agg(to_jsonb(t)::text,E'\n' order by to_jsonb(t)::text),'')) from public.tenant_subscription_settlements t;
+          select md5(coalesce(string_agg(to_jsonb(t)::text,E'\n' order by to_jsonb(t)::text),'')) from public.tenant_subscription_receipts t;
+          select md5(coalesce(string_agg(to_jsonb(t)::text,E'\n' order by to_jsonb(t)::text),'')) from public.audit_logs t;
+          select md5(coalesce(string_agg(to_jsonb(t)::text,E'\n' order by to_jsonb(t)::text),'')) from public.tenant_subscription_payment_requests t;
+          select md5(coalesce(string_agg(to_jsonb(t)::text,E'\n' order by to_jsonb(t)::text),'')) from public.tenant_lifecycle_deletion_reviews t;
+          select md5(coalesce(string_agg(to_jsonb(t)::text,E'\n' order by to_jsonb(t)::text),'')) from public.it_tenant_deletion_review_queue t;
+          select md5(pg_get_functiondef('public.it_correct_trial_contract_dates_v1(uuid,uuid,uuid,timestamptz,timestamptz,timestamptz,text)'::regprocedure));
+          select has_function_privilege('anon','public.it_correct_trial_contract_dates_v1(uuid,uuid,uuid,timestamptz,timestamptz,timestamptz,text)','execute'),has_function_privilege('service_role','public.it_correct_trial_contract_dates_v1(uuid,uuid,uuid,timestamptz,timestamptz,timestamptz,text)','execute');
+          SQL
+          }
+          fingerprint it237_fixture > "$RUNNER_TEMP/it237-before"
+          fingerprint it237_restored > "$RUNNER_TEMP/it237-after"
+          diff -u "$RUNNER_TEMP/it237-before" "$RUNNER_TEMP/it237-after"
+          echo IT237_SYNTHETIC_BACKUP_RESTORE_FINGERPRINT_PASS
