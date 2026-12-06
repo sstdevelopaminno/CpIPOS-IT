@@ -840,6 +840,28 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
         : addContractPeriod(startIso, requestedPeriod);
     validateContractWindow(startIso, endIso);
 
+    // Trial corrections use one database transaction and do not enter paid
+    // reconciliation or alter the package's commercial terms. Missing RPC
+    // (migration not installed) is a hard failure, never a legacy fallback.
+    if (contract.status === "trial") {
+      if (requestedPeriod !== currentPeriod || (typeof input.auto_renew === "boolean" && input.auto_renew !== contract.auto_renew)) {
+        throw new ItAdminGuardError("trial_terms_change_requires_package_workflow", "การแก้วันที่ทดลองใช้ไม่สามารถเปลี่ยนรอบแพ็กเกจหรือต่ออายุอัตโนมัติได้", 409);
+      }
+      if (!correctionReason || correctionReason.length < 4) {
+        throw new ItAdminGuardError("trial_correction_reason_required", "กรุณาระบุเหตุผลการแก้ไขวันที่ทดลองใช้อย่างน้อย 4 ตัวอักษร", 422);
+      }
+      const { error: trialError } = await context.supabase.rpc("it_correct_trial_contract_dates_v1", {
+        p_tenant: tenantId,
+        p_contract: contract.id,
+        p_actor: context.auth.userId,
+        p_expected_updated_at: contract.updated_at,
+        p_start: startIso,
+        p_end: endIso,
+        p_reason: correctionReason
+      });
+      if (trialError) throw new ItAdminGuardError("trial_correction_blocked", "ไม่สามารถแก้วันที่ทดลองใช้ได้อย่างปลอดภัย กรุณาตรวจสอบหลักฐานสัญญาและ Lifecycle ก่อน", 409);
+      invalidateTenantFeatureGateCache(tenantId);
+    } else {
     const packageResult = await context.supabase.from("subscription_packages").select(PACKAGE_SELECT).eq("id", contract.package_id).maybeSingle<PackageRow>();
     if (packageResult.error) throw new Error(`package_query_failed:${packageResult.error.message}`);
 
@@ -880,14 +902,7 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
 
     const lifecycle = await loadLifecycle(context, tenantId);
     if (lifecycle) {
-      const lifecyclePatch: JsonRecord = nextContractStatus === "trial"
-        ? {
-            trial_started_at: startIso,
-            trial_expires_at: endIso,
-            access_locked: expiresInPast,
-            lock_reason: expiresInPast ? "trial_expired" : null
-          }
-        : {
+      const lifecyclePatch: JsonRecord = {
             current_package_started_at: startIso,
             subscription_expires_at: endIso,
             lifecycle_status: ["active", "expired"].includes(nextContractStatus) ? (expiresInPast ? "expired" : "active") : lifecycle.lifecycle_status,
@@ -914,6 +929,7 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
         payment_facts_unchanged: true
       }
     );
+    }
   }
 
   if (action === "grant_promo_extension") {
