@@ -6,9 +6,9 @@ create table public.tenant_subscription_support_requests(tenant_id uuid,billing_
 create table public.mdm_devices(tenant_id uuid,is_device_owner boolean,enrollment_mode text);
 -- This dependency is stubbed only for the scheduler retention regression.
 -- The full production billing cycle creation/sync path is NOT covered here.
-create function app.ensure_tenant_subscription_billing_cycle(uuid,timestamptz) returns jsonb language sql as $
+create function app.ensure_tenant_subscription_billing_cycle(uuid,timestamptz) returns jsonb language sql as $fixture$
 select jsonb_build_object('created',false,'reason',case when exists(select 1 from public.tenant_data_lifecycle l where l.tenant_id=$1 and l.lock_reason='tenant_deletion_confirmed') then 'tenant_deletion_confirmed' else 'fixture_dependency_not_exercised' end)
-$;
+$fixture$;
 grant select on public.tenant_subscription_receipts,public.tenant_subscription_support_requests,public.audit_logs to service_role;
 grant update on public.tenant_lifecycle_deletion_reviews,public.tenant_billing_cycles to service_role;
 -- Exact repository functions extracted by the CI runner, with registered suspended-review overlay.
