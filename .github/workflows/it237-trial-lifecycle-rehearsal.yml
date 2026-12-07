@@ -11,6 +11,9 @@ on:
       - 'supabase/migrations/*_it237_custom_entitlement_preservation.sql'
       - 'docs/sql/tests/it237-historical-atomic-repair-rehearsal.sql'
       - 'docs/sql/release/it237-historical-atomic-repair-candidate.sql'
+      - 'docs/sql/release/it237-historical-scheduler-concurrency-candidate.sql'
+      - 'scripts/test-it237-historical-scheduler-concurrency.sh'
+      - 'supabase/migrations/*_it237_historical_scheduler_concurrency.sql'
       - 'supabase/migrations/*_it237_historical_atomic_repair.sql'
       - 'docs/sql/release/it237-it-support-role-parity-candidate.sql'
       - 'supabase/migrations/*_it237_it_support_role_parity.sql'
@@ -304,3 +307,31 @@ jobs:
             )
           fi
 
+      - name: Historical repair and scheduler two-session concurrency fence
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          candidate=docs/sql/release/it237-historical-scheduler-concurrency-candidate.sql
+          registered=(supabase/migrations/*_it237_historical_scheduler_concurrency.sql)
+          if (( ${#registered[@]} > 1 )); then exit 1; fi
+          if (( ${#registered[@]} == 1 )); then
+            cmp "$candidate" "${registered[0]}"
+            candidate="${registered[0]}"
+            echo IT237_SCHEDULER_FENCE_REGISTERED_BYTES_MATCH
+          fi
+          psql -X -v ON_ERROR_STOP=1 -f "$candidate"
+          bash scripts/test-it237-historical-scheduler-concurrency.sh
+          if (( ${#registered[@]} == 0 )); then
+            work="$RUNNER_TEMP/it237-scheduler-fence-cli"
+            mkdir -p "$work/supabase/migrations"
+            (
+              cd "$work"
+              npx --yes supabase@2.79.0 migration new it237_historical_scheduler_concurrency
+              generated=(supabase/migrations/*_it237_historical_scheduler_concurrency.sql)
+              [[ "${#generated[@]}" == 1 ]]
+              cp "$GITHUB_WORKSPACE/docs/sql/release/it237-historical-scheduler-concurrency-candidate.sql" "${generated[0]}"
+              echo "IT237_SCHEDULER_FENCE_CLI_GENERATED_MIGRATION=${generated[0]}"
+              sha256sum "${generated[0]}"
+            )
+          fi
