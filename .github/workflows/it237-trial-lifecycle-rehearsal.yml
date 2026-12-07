@@ -11,6 +11,7 @@ on:
       - 'supabase/migrations/*_it237_custom_entitlement_preservation.sql'
       - 'docs/sql/tests/it237-historical-atomic-repair-rehearsal.sql'
       - 'docs/sql/release/it237-historical-atomic-repair-candidate.sql'
+      - 'supabase/migrations/*_it237_historical_atomic_repair.sql'
       - 'docs/sql/release/it237-it-support-role-parity-candidate.sql'
       - 'supabase/migrations/*_it237_it_support_role_parity.sql'
       - 'supabase/migrations/*it_trial_contract_correction_237.sql'
@@ -254,7 +255,29 @@ jobs:
               parts.append(s[start:stop])
           pathlib.Path(sys.argv[1]).write_text("\n\n".join(parts) + "\n")
           PY
-          psql -v ON_ERROR_STOP=1 -v scheduler_file="$scheduler" -f docs/sql/tests/it237-historical-atomic-repair-rehearsal.sql
+          shopt -s nullglob
+          candidate=docs/sql/release/it237-historical-atomic-repair-candidate.sql
+          registered=(supabase/migrations/*_it237_historical_atomic_repair.sql)
+          if (( ${#registered[@]} > 1 )); then exit 1; fi
+          if (( ${#registered[@]} == 1 )); then
+            cmp "$candidate" "${registered[0]}"
+            candidate="${registered[0]}"
+            echo IT237_HISTORICAL_REGISTERED_BYTES_MATCH
+          fi
+          psql -v ON_ERROR_STOP=1 -v scheduler_file="$scheduler" -v historical_file="$candidate" -f docs/sql/tests/it237-historical-atomic-repair-rehearsal.sql
+          if (( ${#registered[@]} == 0 )); then
+            work="$RUNNER_TEMP/it237-historical-cli"
+            mkdir -p "$work/supabase/migrations"
+            (
+              cd "$work"
+              npx --yes supabase@2.79.0 migration new it237_historical_atomic_repair
+              generated=(supabase/migrations/*_it237_historical_atomic_repair.sql)
+              [[ "${#generated[@]}" == 1 ]]
+              cp "$GITHUB_WORKSPACE/docs/sql/release/it237-historical-atomic-repair-candidate.sql" "${generated[0]}"
+              echo "IT237_HISTORICAL_CLI_GENERATED_MIGRATION=${generated[0]}"
+              sha256sum "${generated[0]}"
+            )
+          fi
 
       - name: CUSTOM entitlement overlay rehearsal and migration identity
         shell: bash
