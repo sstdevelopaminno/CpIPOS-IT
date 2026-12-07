@@ -15,7 +15,7 @@ grant update on public.tenant_lifecycle_deletion_reviews,public.tenant_billing_c
 \i :scheduler_file
 \i supabase/migrations/20261114160500_review_suspended_tenants_after_retention.sql
 \i supabase/migrations/20261114161500_preserve_confirmed_offboarding_lock_during_billing.sql
-\i docs/sql/release/it237-historical-atomic-repair-candidate.sql
+\i :historical_file
 begin;
 -- Historical fixture: make all five marker timestamps agree with authoritative contract.
 update public.tenant_subscription_contracts set metadata='{"source":"cpipos_it_store_provisioning_p0"}' where id='30000000-0000-0000-0000-000000000004';
@@ -41,6 +41,24 @@ begin
  r:=app.it237_reconcile_historical_trial_candidate(t,c,b,a,cv,lv,dv,bv,floor,'FIXTURE-APPROVAL',false);
  if r->>'applied' is distinct from 'false' or not exists(select 1 from public.tenant_data_lifecycle where tenant_id=t and lifecycle_status='expired') then raise exception 'dry run mutation'; end if;
  begin
+  perform app.it237_reconcile_historical_trial_candidate(t,c,b,a,cv,lv,dv,bv,floor,'FIXTURE-APPROVAL',true);
+  raise exception 'expected service role write denial';
+ exception when others then if sqlerrm<>'historical_repair_maintenance_owner_required' then raise; end if; end;
+end $rehearse$;
+reset role;
+do $owner$
+declare
+ t uuid:='10000000-0000-0000-0000-000000000004';
+ c uuid:='30000000-0000-0000-0000-000000000004';
+ b uuid:='50000000-0000-0000-0000-000000000004';
+ a uuid:='00000000-0000-0000-0000-000000000001';
+ cv timestamptz; lv timestamptz; dv timestamptz; bv timestamptz; floor timestamptz; r jsonb;
+begin
+ select updated_at into cv from public.tenant_subscription_contracts where id=c;
+ select updated_at into lv from public.tenant_data_lifecycle where tenant_id=t;
+ select updated_at,deletion_review_at into dv,floor from public.tenant_lifecycle_deletion_reviews where tenant_id=t;
+ select updated_at into bv from public.tenant_billing_cycles where id=b;
+ begin
   perform app.it237_reconcile_historical_trial_candidate(t,c,b,a,cv,lv,dv,bv,floor-interval '1 day','FIXTURE-APPROVAL',true);
   raise exception 'expected floor denial';
  exception when others then if sqlerrm<>'historical_retention_floor_not_approved' then raise; end if; end;
@@ -50,8 +68,7 @@ begin
   perform app.it237_reconcile_historical_trial_candidate(t,c,b,a,cv,lv,dv,bv,floor,'FIXTURE-APPROVAL',true);
   raise exception 'expected stale or repaired state denial';
  exception when others then if sqlerrm not in ('historical_lifecycle_conflict','historical_review_conflict','historical_repair_evidence_conflict') then raise; end if; end;
-end $rehearse$;
-reset role;
+end $owner$;
 do $check$
 begin
  if not exists(select 1 from repair_snapshot s join public.tenant_data_lifecycle l using(tenant_id) join public.tenant_lifecycle_deletion_reviews d using(tenant_id) where l.lifecycle_status='trial' and l.first_package_started_at is null and l.current_package_started_at is null and l.subscription_expires_at is null and l.retention_until=s.floor and l.archive_after=s.floor and d.deletion_review_at=s.floor and d.lifecycle_kind='trial') then raise exception 'historical lifecycle invariant'; end if;
