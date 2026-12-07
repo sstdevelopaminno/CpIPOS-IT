@@ -52,10 +52,13 @@ declare
  v_floor timestamptz;
  v_reason text:=nullif(trim(p_approval_ref),'');
 begin
- if current_user<>'service_role' or not exists(
+ -- Service role may inspect a dry run; only the direct DB maintenance owner
+ -- may apply after independent approval and backup/restore evidence.
+ if current_user not in ('service_role','postgres') or not exists(
   select 1 from public.users_profiles u where u.id=p_actor and u.platform_role::text='it_admin'
     and u.is_active and u.archived_at is null
  ) then raise exception 'historical_repair_forbidden'; end if;
+ if p_apply is true and current_user<>'postgres' then raise exception 'historical_repair_maintenance_owner_required'; end if;
  if v_reason is null or length(v_reason)<8 or length(v_reason)>600 or p_approved_floor is null
  then raise exception 'historical_repair_approval_required'; end if;
  -- Shared settlement lock order. NOWAIT on review/billing to avoid waiting
