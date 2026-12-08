@@ -96,7 +96,7 @@ create policy provider_poll_service_read on cpi_provider_private.provider_poll f
 drop policy if exists provider_alert_service_read on cpi_provider_private.provider_alert;
 create policy provider_alert_service_read on cpi_provider_private.provider_alert for select to service_role using (true);
 create or replace function public.get_it_provider_alert_registry()
-returns jsonb language sql stable security invoker set search_path=pg_catalog as $
+returns jsonb language sql stable security invoker set search_path=pg_catalog as $registry$
  select jsonb_build_object(
  'providers',(select coalesce(jsonb_agg(jsonb_build_object('provider',provider,'checked_at',checked_at,'indicator',indicator,'feed_complete',feed_complete) order by provider),'[]'::jsonb) from cpi_provider_private.provider_poll),
  'open_count',(select count(*) from cpi_provider_private.provider_alert where resolved_at is null),
@@ -104,7 +104,7 @@ returns jsonb language sql stable security invoker set search_path=pg_catalog as
  from (select provider,kind,notice_id,title,state,impact,first_seen,last_seen,resolved_at,detail,scheduled_for,scheduled_until
  from cpi_provider_private.provider_alert order by (resolved_at is null) desc,last_seen desc,provider,kind,notice_id limit 60) a)
  );
-$;
+$registry$;
 revoke all on function public.get_it_provider_alert_registry() from public,anon,authenticated;
 grant execute on function public.get_it_provider_alert_registry() to service_role;
 commit;
