@@ -1,3 +1,5 @@
+import { buildSafeReceipt, receiptTextLines } from "./receipt-safe-dom";
+
 export type BrowserPrintAgentStatus = {
   enabled: boolean;
   supported: boolean;
@@ -56,28 +58,6 @@ function receiptHtmlForJob(job: BrowserPrintJob) {
   const metadata = readRecord(job.metadata);
   const payload = readRecord(job.payload_json);
   return readString(metadata.payload_html) ?? readString(metadata.receipt_html) ?? readString(payload.payload_html) ?? readString(payload.receipt_html);
-}
-
-function decodeHtml(value: string) {
-  if (typeof document === "undefined") return value;
-  const textarea = document.createElement("textarea");
-  textarea.innerHTML = value;
-  return textarea.value;
-}
-
-function stripHtmlToLines(html: string) {
-  const withBreaks = html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<(br|hr)\s*\/?\s*>/gi, "\n")
-    .replace(/<\/(p|div|h1|h2|h3|tr|table|section|article|main|header|footer|dl)>/gi, "\n")
-    .replace(/<\/(td|th|dt|dd|span|strong)>/gi, " ")
-    .replace(/<[^>]+>/g, " ");
-  return decodeHtml(withBreaks)
-    .split(/\n+/)
-    .map((line) => line.replace(/\s+/g, " ").trim())
-    .filter(Boolean)
-    .slice(0, 160);
 }
 
 function textToLines(text: string) {
@@ -177,26 +157,17 @@ async function waitForAssets(root: HTMLElement) {
   await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 }
 
-function sanitizeReceiptHtml(html: string) {
-  const parsed = new DOMParser().parseFromString(html, "text/html");
-  parsed.querySelectorAll("script,iframe,object,embed").forEach((node) => node.remove());
-  return {
-    styles: Array.from(parsed.querySelectorAll("style")).map((style) => style.textContent ?? "").join("\n"),
-    body: parsed.body?.innerHTML?.trim() || html
-  };
-}
-
 async function rasterBytesFromReceiptHtml(job: BrowserPrintJob, html: string) {
   const paperWidthMm = paperWidthMmForJob(job);
   const printerWidthPx = printerDotsForPaper(paperWidthMm);
   const cssWidthPx = cssPxForMm(paperWidthMm);
   const scale = printerWidthPx / cssWidthPx;
-  const sanitized = sanitizeReceiptHtml(html);
+  const sanitized = buildSafeReceipt(html);
   const styleText = `
 .receipt-print-page{box-sizing:border-box;width:${paperWidthMm}mm;min-height:1px;margin:0;overflow:visible;background:#fff;color:#000;font-family:Tahoma,"Noto Sans Thai",Arial,sans-serif;text-rendering:geometricPrecision;}
 .receipt-print-page *{box-sizing:border-box;}
 .receipt-print-page img{max-width:100%;}
-${sanitized.styles.replace(/@page[^{}]*\{[^{}]*\}/gi, "")}`;
+${sanitized.styles}`;
 
   const host = document.createElement("div");
   host.style.position = "fixed";
@@ -209,8 +180,12 @@ ${sanitized.styles.replace(/@page[^{}]*\{[^{}]*\}/gi, "")}`;
 
   const page = document.createElement("div");
   page.className = "receipt-print-page";
-  page.innerHTML = `<style>${styleText}</style>${sanitized.body}`;
-  host.appendChild(page);
+  const style = document.createElement("style");
+  style.textContent = styleText;
+  page.append(style, sanitized.fragment);
+  // Keep receipt selectors scoped away from the application while measuring.
+  const shadow = host.attachShadow({ mode: "closed" });
+  shadow.appendChild(page);
   document.body.appendChild(host);
 
   try {
@@ -242,7 +217,8 @@ ${sanitized.styles.replace(/@page[^{}]*\{[^{}]*\}/gi, "")}`;
 }
 
 async function rasterBytesFromReceiptText(job: BrowserPrintJob, html?: string | null) {
-  const lines = html ? stripHtmlToLines(html) : textToLines(job.payload_text?.trim() || "CpIPOS print job");
+  let lines = textToLines(job.payload_text?.trim() || "CpIPOS print job");
+  if (html) { try { const safe = receiptTextLines(html); if (safe.length) lines = safe; } catch { /* retain text payload */ } }
   const paperWidthMm = paperWidthMmForJob(job);
   const width = printerDotsForPaper(paperWidthMm);
   const canvas = document.createElement("canvas");

@@ -36,3 +36,4 @@ jobs:
         run: |
           export MONITOR_UAT_TOOLS="$RUNNER_TEMP/cpi-monitor-uat"
           node apps/backoffice-web/scripts/verify-server-monitor-browser.mjs
+          node apps/backoffice-web/scripts/verify-receipt-dom-security.mjs
