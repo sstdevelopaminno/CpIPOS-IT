@@ -1,0 +1,132 @@
+name: CPI Security Gate
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cpi-security-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  codeql:
+    name: CodeQL security analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify checked-out commit
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          tools: linked
+          queries: +security-extended
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934
+        with:
+          output: ${{ runner.temp }}/cpi-codeql
+          upload: never
+          upload-database: false
+          wait-for-processing: false
+      - name: Fail on findings or missing results
+        run: python3 scripts/security/verify-codeql-sarif.py "$RUNNER_TEMP/cpi-codeql"
+  semgrep:
+    name: Semgrep CE CPI rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify checked-out commit
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Install pinned CE version
+        run: |
+          python3 -m venv "$RUNNER_TEMP/semgrep"
+          "$RUNNER_TEMP/semgrep/bin/pip" install --disable-pip-version-check "semgrep==1.188.0"
+      - name: Run local rules (no account, no telemetry)
+        env:
+          SEMGREP_SEND_METRICS: "off"
+          SEMGREP_ENABLE_VERSION_CHECK: "0"
+        run: |
+          "$RUNNER_TEMP/semgrep/bin/semgrep" scan --config .github/security/cpi-semgrep.yml --metrics=off --disable-version-check --disable-nosem --strict --error --quiet apps packages supabase
+  gitleaks:
+    name: Gitleaks secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify checked-out commit
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Install checksum-pinned Gitleaks
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --max-time 120 -o "$RUNNER_TEMP/gitleaks.tar.gz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan snapshot and PR commits (redacted)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner --exit-code 1 .
+          if [ -n "$BASE_SHA" ]; then
+            [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+            git cat-file -e "$BASE_SHA^{commit}"
+            "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner --exit-code 1 --log-opts="$BASE_SHA..HEAD" .
+          fi
+  dependency-audit:
+    name: Dependency audit high and critical
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify checked-out commit
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Audit lockfile without installing application dependencies
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.33.4 --activate
+          pnpm audit --audit-level high
+  gate:
+    name: CPI Security Gate aggregate
+    if: ${{ always() }}
+    needs: [codeql, semgrep, gitleaks, dependency-audit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require every scanner to succeed
+        env:
+          CODEQL: ${{ needs.codeql.result }}
+          SEMGREP: ${{ needs.semgrep.result }}
+          GITLEAKS: ${{ needs.gitleaks.result }}
+          AUDIT: ${{ needs.dependency-audit.result }}
+        run: |
+          for state in "$CODEQL" "$SEMGREP" "$GITLEAKS" "$AUDIT"; do
+            test "$state" = success || exit 1
+          done
