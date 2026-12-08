@@ -56,3 +56,19 @@ export function isFreshReading(value: string | null | undefined, now = Date.now(
   const timestamp = Date.parse(value);
   return Number.isFinite(timestamp) && timestamp <= now + 30_000 && now - timestamp <= 180_000;
 }
+
+export type CapacitySnapshot = { at: string; bytes: number };
+export type ResourceReading = { cluster_bytes: number | null; max_connections: number | null; cluster_connections: number | null; read_only: boolean | null; storage_bytes: number | null; storage_objects: number | null; storage_checked_at: string | null; history: CapacitySnapshot[] };
+export function parseResourceReading(raw: unknown): ResourceReading | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = record(raw);
+  const num = (v: unknown): number | null => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
+  const history = Array.isArray(r.history) ? r.history.slice(0, 91).flatMap(v => {
+    const item = record(v), at = date(item.at), bytes = num(item.bytes);
+    return at !== null && bytes !== null ? [{ at, bytes }] : [];
+  }).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)) : [];
+  return { cluster_bytes:num(r.cluster_bytes),max_connections:num(r.max_connections),cluster_connections:num(r.cluster_connections),read_only:typeof r.read_only==="boolean"?r.read_only:null,storage_bytes:num(r.storage_bytes),storage_objects:num(r.storage_objects),storage_checked_at:date(r.storage_checked_at),history };
+}
+export function capacityRisk(percent: number | null, readOnly: boolean | null | undefined): Severity {
+  return readOnly === true ? "critical" : capacityLevel(percent);
+}
