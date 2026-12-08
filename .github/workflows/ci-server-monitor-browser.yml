@@ -1,0 +1,37 @@
+name: IT Server Monitor browser fixture
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/backoffice-web/src/components/it-admin/server-monitor-console*'
+      - 'apps/backoffice-web/src/lib/server-monitor-model.ts'
+      - 'apps/backoffice-web/scripts/verify-server-monitor-browser.mjs'
+      - '.github/workflows/ci-server-monitor-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install workspace dependencies
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.33.4 --activate
+          pnpm install --frozen-lockfile
+      - name: Install isolated test tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/cpi-monitor-uat"
+          npm install --prefix "$RUNNER_TEMP/cpi-monitor-uat" --no-audit --no-fund --ignore-scripts esbuild@0.25.12 playwright@1.56.1
+          "$RUNNER_TEMP/cpi-monitor-uat/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Verify actual component at five viewport widths (fixture API only)
+        run: |
+          export MONITOR_UAT_TOOLS="$RUNNER_TEMP/cpi-monitor-uat"
+          node apps/backoffice-web/scripts/verify-server-monitor-browser.mjs
