@@ -36,4 +36,6 @@ jobs:
           PGPORT: 5432
           PGUSER: postgres
           PGDATABASE: monitor_smoke
-        run: psql -X -v ON_ERROR_STOP=1 -f supabase/verification/server-monitor-capacity-smoke.sql
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/verification/server-monitor-capacity-smoke.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/verification/server-monitor-provider-collector-smoke.sql
