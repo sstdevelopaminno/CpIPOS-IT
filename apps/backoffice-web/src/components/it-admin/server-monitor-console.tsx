@@ -12,6 +12,7 @@ function usePoll<T>(url: string, interval = 60_000) {
   const [data, setData] = useState<T | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [observedAt, setObservedAt] = useState(0);
   const busy = useRef(false);
   const refresh = useCallback(async () => {
     if (busy.current) return;
@@ -24,14 +25,14 @@ function usePoll<T>(url: string, interval = 60_000) {
       if (body.data === null || body.data === undefined) throw new Error("invalid_data");
       setData(body.data);
       setFailed(false);
-    } catch { setFailed(true); } finally { busy.current = false; setLoading(false); }
+    } catch { setFailed(true); } finally { setObservedAt(Date.now()); busy.current = false; setLoading(false); }
   }, [url]);
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, interval);
     return () => window.clearInterval(timer);
   }, [refresh, interval]);
-  return { data, failed, loading, refresh };
+  return { data, failed, loading, refresh, observedAt };
 }
 function DetailDialog({title, language, children, trigger}: {title:string;language:Language;children:ReactNode;trigger:string}) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -56,9 +57,9 @@ function ServerIcon() { return <svg aria-hidden="true" width="36" height="36" vi
 function mib(bytes: number) { return (bytes / 1048576).toFixed(2); }
 export function ProviderStatusPanel({ language, compact = false }: { language: Language; compact?: boolean }) {
   const th = language === "th";
-  const { data, failed, loading, refresh } = usePoll<ProviderStatus[]>("/api/it-admin/v1/server-monitor/providers");
+  const { data, failed, loading, refresh, observedAt } = usePoll<ProviderStatus[]>("/api/it-admin/v1/server-monitor/providers");
   const unknown = failed || !data;
-  const providers = unknown ? [] : data?.map(p => isFreshReading(p.checkedAt) ? p : {...p, level: "unknown" as const, notices: [], description: "Stale provider data"});
+  const providers = unknown ? [] : data?.map(p => isFreshReading(p.checkedAt, observedAt) ? p : {...p, level: "unknown" as const, notices: [], description: "Stale provider data"});
   const notices = providers?.flatMap(p => p.notices.map(n => ({ ...n, provider: p.name, url: p.url }))) ?? [];
   const issues = providers?.filter(p => p.level !== "normal").length ?? 0;
   const activeIncidents = notices.filter(n=>n.kind==="incident");
@@ -79,14 +80,14 @@ export function ProviderStatusPanel({ language, compact = false }: { language: L
     </>}
   </section>;
 }
-function ResourceDetail({reading,language}:{reading:ResourceReading|null;language:Language}) {
+function ResourceDetail({reading,language,observedAt}:{reading:ResourceReading|null;language:Language;observedAt:number}) {
   const th=language==="th";
   const [days,setDays]=useState(30);
-  const cutoff=Date.now()-days*86_400_000;
-  const rows=reading?.history.filter(p=>Date.parse(p.at)>=cutoff)??[];
+  const cutoff=observedAt-days*86_400_000;
+  const rows=reading?.history.filter(p=>Date.parse(p.at)>=cutoff && Date.parse(p.at)<=observedAt+30_000)??[];
   const peak=Math.max(1,...rows.map(p=>p.bytes));
-  const points=rows.map((p,i)=>[24+(rows.length===1?0:i/(rows.length-1)*252),104-p.bytes/peak*80]);
-  const storageFresh=reading?.storage_checked_at && Date.now()-Date.parse(reading.storage_checked_at)<=2*3600_000 && Date.parse(reading.storage_checked_at)<=Date.now()+30_000;
+  const points=rows.map(p=>[24+Math.max(0,Math.min(1,(Date.parse(p.at)-cutoff)/(days*86_400_000)))*252,104-p.bytes/peak*80]);
+  const storageFresh=reading?.storage_checked_at && observedAt-Date.parse(reading.storage_checked_at)<=2*3600_000 && Date.parse(reading.storage_checked_at)<=observedAt+30_000;
   return <section className={styles.resourceDetail}><h4>{th?"ทรัพยากรและประวัติ":"Resources and history"}</h4>
     <div className={styles.stats}><div><small>{th?"Storage (ขนาดไฟล์ล่าสุด)":"Storage (last measured object bytes)"}</small><strong>{storageFresh && reading?.storage_bytes!=null?mib(reading.storage_bytes)+" MiB":"—"}</strong><small>{storageFresh&&reading?.storage_objects!=null?reading.storage_objects+" files":"—"} · <Stamp value={reading?.storage_checked_at??null} language={language}/></small></div><div><small>Database read-only setting</small><strong>{reading?.read_only===true?"ON":reading?.read_only===false?"OFF":"—"}</strong></div></div>
     <div className={styles.summaryActions}><small>{th?"แนวโน้มความจุรวม PostgreSQL":"PostgreSQL cluster size trend"}</small><label>{th?"ช่วงเวลา":"Period"} <select value={days} onChange={e=>setDays(Number(e.target.value))}>{[7,30,90].map(n=><option key={n} value={n}>{n} {th?"วัน":"days"}</option>)}</select></label></div>
@@ -94,18 +95,18 @@ function ResourceDetail({reading,language}:{reading:ResourceReading|null;languag
     <p className={styles.muted}>{th?"CPU / RAM / Disk I/O และค่าใช้จ่ายจริงยังต้องเชื่อม Metrics / Billing แยกต่างหาก":"CPU / RAM / disk I/O and actual billing require separate integration."}</p>
   </section>;
 }
-function ProjectCard({ name, region, source, language, stale }: { name: string; region: string; source: Source | undefined; language: Language; stale: boolean }) {
-  const th = language === "th", d = !stale && source?.ready && isFreshReading(source.data?.checked_at) ? source.data : null;
+function ProjectCard({ name, region, source, language, stale, observedAt }: { name: string; region: string; source: Source | undefined; language: Language; stale: boolean; observedAt:number }) {
+  const th = language === "th", d = !stale && source?.ready && isFreshReading(source.data?.checked_at, observedAt) ? source.data : null;
   const valid = d && Number.isFinite(d.database_bytes) && d.database_bytes > 0 && Number.isFinite(d.quota_bytes) && d.quota_bytes > 0;
-  const percent = valid && d ? d.database_bytes / d.quota_bytes * 100 : null;
+  const percent = valid && d && d.resources?.cluster_bytes != null ? d.database_bytes / d.quota_bytes * 100 : null;
   const level = capacityRisk(percent,d?.resources?.read_only);
   const tables = valid && d ? [...d.top_tables].sort((a,b) => b.total_bytes - a.total_bytes).slice(0, 8) : [];
   return <article className={styles.panel}><header className={styles.heading}><ServerIcon/><div className={styles.grow}><h3>{name}</h3><small>{region} · PostgreSQL</small></div><Badge level={level} language={language}/></header>
-    <div className={styles.capacity}><div className={styles.gauge} data-level={level} style={{background: percent === null ? undefined : `conic-gradient(var(--severity) ${Math.min(100, percent)}%, #23344b 0)`}}><div><strong>{percent === null ? "—" : percent.toFixed(1) + "%"}</strong><small>{th ? "ใช้พื้นที่" : "Used"}</small></div></div><div><h4>{th ? "ความจุฐานข้อมูล" : "Database capacity"}</h4><strong>{valid && d ? mib(d.database_bytes) + " / " + mib(d.quota_bytes) + " MiB" : "—"}</strong><p>{th ? "คงเหลือ" : "Remaining"}: {valid && d ? mib(Math.max(0,d.quota_bytes-d.database_bytes)) + " MiB" : "—"}</p><small>{th ? "อัปเดต" : "Checked"}: <Stamp value={valid && d ? d.checked_at : null} language={language}/></small></div></div>
+    <div className={styles.capacity}><div className={styles.gauge} data-level={level} style={{background: percent === null ? undefined : `conic-gradient(var(--severity) ${Math.min(100, percent)}%, #23344b 0)`}}><div><strong>{percent === null ? "—" : percent.toFixed(1) + "%"}</strong><small>{th ? "ใช้พื้นที่" : "Used"}</small></div></div><div><h4>{th ? "ความจุฐานข้อมูล" : "Database capacity"}</h4><strong>{valid && d ? mib(d.database_bytes) + (d.resources?.cluster_bytes != null ? " / " + mib(d.quota_bytes) + " MiB" : " MiB · current database only") : "—"}</strong><p>{th ? "คงเหลือ" : "Remaining"}: {percent !== null && d ? mib(Math.max(0,d.quota_bytes-d.database_bytes)) + " MiB" : "—"}</p><small>{th ? "อัปเดต" : "Checked"}: <Stamp value={valid && d ? d.checked_at : null} language={language}/></small></div></div>
     <div className={styles.stats}><div><small>{th ? "การเชื่อมต่อ (ทั้งหมด / Max หรือ Active)" : "Connections (total / max or active)"}</small><strong>{valid && d ? d.resources?.cluster_connections != null && d.resources.max_connections != null ? d.resources.cluster_connections + " / " + d.resources.max_connections : d.connections_total + " / " + d.connections_active : "—"}</strong></div><div><small>Control Plane latency</small><strong>{!stale && source?.ready && source.duration_ms !== null ? source.duration_ms + " ms" : "—"}</strong></div></div>
     <div className={styles.summaryActions}><small>{tables.length ? (th ? "ตารางใหญ่สุด: " : "Largest: ")+tables[0].table+" · "+mib(tables[0].total_bytes)+" MiB" : (th?"ไม่มีข้อมูลตาราง":"No table data")}</small>
       <DetailDialog title={name+" · "+(th?"รายละเอียดฐานข้อมูล":"Database details")} language={language} trigger={th?"ดูรายละเอียด":"Details"}>
-        <ResourceDetail reading={d?.resources ?? null} language={language}/>
+        <ResourceDetail reading={d?.resources ?? null} language={language} observedAt={observedAt}/>
         <h4>{th ? "อันดับตารางที่ใช้พื้นที่สูงสุด" : "Largest tables"}</h4>
         {tables.length ? tables.map(t => <div className={styles.tableRow} key={t.schema+"."+t.table}><div><span>{t.schema}.{t.table}</span><b>{mib(t.total_bytes)} MiB</b></div><div className={styles.track}><span style={{width: Math.min(100,t.total_bytes/Math.max(1,tables[0].total_bytes)*100)+"%"}}/></div><small>{th?"จำนวนแถวโดยประมาณ":"Estimated rows"}: {t.estimated_rows.toLocaleString()}</small></div>) : <p>{th?"ยังไม่มีข้อมูลที่ยืนยันได้":"Verified data unavailable"}</p>}
       </DetailDialog>
@@ -114,7 +115,7 @@ function ProjectCard({ name, region, source, language, stale }: { name: string; 
 }
 export function ServerMonitorConsole({ language }: { language: Language }) {
   const th = language === "th";
-  const { data, failed, loading, refresh } = usePoll<Overview>("/api/it-admin/v1/dashboard");
+  const { data, failed, loading, refresh, observedAt } = usePoll<Overview>("/api/it-admin/v1/dashboard");
   const [rate,setRate] = useState("33");
   const [projects,setProjects] = useState(2);
   const estimate = 25 + Math.max(0, projects*10-10);
@@ -123,7 +124,7 @@ export function ServerMonitorConsole({ language }: { language: Language }) {
     <div className={styles.summaryActions}><small>{th?"เกณฑ์ความเสี่ยง CPI":"CPI risk thresholds"}</small><DetailDialog title={th?"ความหมายของสีสถานะ":"Status legend"} language={language} trigger={th?"ความหมายสี":"Status legend"}><div className={styles.legend}>{(["normal","watch","warning","critical","unknown"] as const).map((l,i)=><span key={l}><Badge level={l} language={language}/> {["0–59%","60–74%","75–89%","≥90%","—"][i]}</span>)}</div></DetailDialog></div>
     {failed && <p role="alert">{th ? "ข้อมูลล่าสุดไม่พร้อม ไม่แสดงสถานะปกติจากข้อมูลเก่า" : "Latest metrics unavailable; old readings are not shown as healthy."}</p>}
     <p className={styles.muted}>{th ? "โควตาตามค่า Free ที่กำหนดใน Control Plane ไม่ใช่การตรวจ Billing แบบสด · เกณฑ์แจ้งเตือนของ CPI" : "Configured Free quota, not live billing · CPI alert thresholds"}</p>
-    <div className={styles.grid}><ProjectCard name="CpiPOS-001" region="Mumbai · ap-south-1" source={data?.databases.business} stale={failed || !isFreshReading(data?.checked_at)} language={language}/><ProjectCard name="CpiPOS-Communications" region="Singapore · ap-southeast-1" source={data?.databases.operational} stale={failed || !isFreshReading(data?.checked_at)} language={language}/></div>
+    <div className={styles.grid}><ProjectCard name="CpiPOS-001" region="Mumbai · ap-south-1" source={data?.databases.business} stale={failed || !isFreshReading(data?.checked_at, observedAt)} observedAt={observedAt} language={language}/><ProjectCard name="CpiPOS-Communications" region="Singapore · ap-southeast-1" source={data?.databases.operational} stale={failed || !isFreshReading(data?.checked_at, observedAt)} observedAt={observedAt} language={language}/></div>
     <ProviderStatusPanel language={language}/>
     <section className={styles.panel}><h3>{th ? "ประมาณการค่าเซิร์ฟเวอร์" : "Server cost estimate"}</h3><p>{th ? "Supabase Pro · สมมติ Compute Micro $10/โปรเจกต์ · ไม่ใช่ใบแจ้งหนี้จริง" : "Supabase Pro · assumes Micro $10/project · not an invoice"}</p><div className={styles.stats}><div><small>Pro / month</small><strong>${estimate}</strong></div><div><small>THB / month</small><strong>{fx > 0 && Number.isFinite(fx) ? (estimate*fx).toLocaleString("th-TH",{maximumFractionDigits:2}) : "—"}</strong></div></div><DetailDialog title={th?"รายละเอียดและประมาณการค่าเซิร์ฟเวอร์":"Cost breakdown & estimate"} language={language} trigger={th?"คำนวณ / ดูรายละเอียด":"Calculate / details"}><div className={styles.inputs}><label>{th ? "จำนวนโปรเจกต์" : "Projects"}<select value={projects} onChange={e=>setProjects(Number(e.target.value))}>{[1,2,3,4,5].map(n=><option key={n}>{n}</option>)}</select></label><label>THB / USD<input type="number" min="1" max="200" step="0.1" value={rate} onChange={e=>setRate(e.target.value)}/></label></div>
     <div className={styles.costRow}><span>1. Pro subscription</span><b>$25</b></div><div className={styles.costRow}><span>2. Compute ({projects} × $10)</span><b>${projects*10}</b></div><div className={styles.costRow}><span>3. Compute credit</span><b>−$10</b></div><p className={styles.muted}>{th ? "ไม่รวมภาษี ค่าเกินโควตา และค่าใช้บริการอื่น · ยังไม่เชื่อมยอดเรียกเก็บจริง CPU/RAM และ Disk I/O" : "Excludes tax, overage and other services · actual billing, CPU/RAM and disk I/O not connected yet."}</p><a href="https://supabase.com/pricing" target="_blank" rel="noreferrer">Supabase Pricing</a></DetailDialog></section>

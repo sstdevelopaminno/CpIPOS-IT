@@ -1,0 +1,39 @@
+name: IT Server Monitor SQL smoke
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/verification/server-monitor-*.sql'
+      - '.github/workflows/ci-server-monitor-sql.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres17:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: monitor_smoke
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d monitor_smoke"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify PostgreSQL candidate, idempotency and permissions
+        env:
+          PGPASSWORD: disposable_ci_only
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGDATABASE: monitor_smoke
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/verification/server-monitor-capacity-smoke.sql

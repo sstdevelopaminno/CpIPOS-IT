@@ -3,7 +3,7 @@
 -- No migration has been applied, and scheduling requires explicit release verification.
 begin;
 create schema if not exists cpi_monitor_private;
-revoke all on schema cpi_monitor_private from public, anon, authenticated;
+revoke all on schema cpi_monitor_private from public, anon, authenticated, service_role;
 create table if not exists cpi_monitor_private.capacity_samples (
   sampled_hour timestamptz primary key,
   sampled_at timestamptz not null,
@@ -12,7 +12,7 @@ create table if not exists cpi_monitor_private.capacity_samples (
   storage_objects bigint not null check (storage_objects >= 0)
 );
 alter table cpi_monitor_private.capacity_samples enable row level security;
-revoke all on table cpi_monitor_private.capacity_samples from public, anon, authenticated;
+revoke all on table cpi_monitor_private.capacity_samples from public, anon, authenticated, service_role;
 create or replace function cpi_monitor_private.collect_capacity()
 returns void language sql security invoker set search_path = pg_catalog as $$
   insert into cpi_monitor_private.capacity_samples(sampled_hour,sampled_at,cluster_bytes,storage_bytes,storage_objects)
