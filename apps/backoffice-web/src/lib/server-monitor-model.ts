@@ -34,12 +34,12 @@ function date(value: unknown): string | null {
 }
 export function parseProviderSummary(provider: typeof PROVIDERS[number], raw: unknown, checkedAt: string): ProviderStatus {
   const root = record(raw), status = record(root.status);
-  const level = providerLevel(status.indicator);
-  if (level === "unknown" || !Array.isArray(root.incidents) || !Array.isArray(root.scheduled_maintenances)) {
-    return { name: provider.name, url: provider.url, checkedAt, level: "unknown", description: "Status feed incomplete", notices: [] };
-  }
+  const reportedLevel = providerLevel(status.indicator);
+  const complete = Array.isArray(root.incidents) && Array.isArray(root.scheduled_maintenances);
+  const level = !complete && reportedLevel === "normal" ? "unknown" : reportedLevel;
   const notices: ProviderNotice[] = [];
   for (const [kind, rows] of [["incident", root.incidents], ["maintenance", root.scheduled_maintenances]] as const) {
+    if (!Array.isArray(rows)) continue;
     for (const item of rows.slice(0, 30)) {
       const row = record(item), id = str(row.id), name = str(row.name), state = str(row.status);
       if (!id || !name || !state || ["resolved", "completed", "postmortem"].includes(state)) continue;
@@ -48,7 +48,7 @@ export function parseProviderSummary(provider: typeof PROVIDERS[number], raw: un
       notices.push({ id, name, status: state, impact: str(row.impact), updatedAt: date(row.updated_at), startsAt: date(row.scheduled_for), endsAt: date(row.scheduled_until), kind, detail: str(latest?.body, 1200) });
     }
   }
-  return { name: provider.name, url: provider.url, checkedAt, level, description: str(status.description), notices };
+  return { name: provider.name, url: provider.url, checkedAt, level, description: !complete ? "Status feed incomplete; available notices shown" : str(status.description), notices };
 }
 
 export function isFreshReading(value: string | null | undefined, now = Date.now()): boolean {

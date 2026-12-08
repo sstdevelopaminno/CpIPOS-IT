@@ -43,13 +43,13 @@ try {
     await page.route("**/api/it-admin/v1/server-monitor/providers",r=>r.fulfill({json:{data:providers}}));
     await page.goto(origin);
     await page.getByText("21.2%",{exact:true}).waitFor();
-    await page.getByText("ไม่ทราบสถานะ",{exact:true}).waitFor();
+    await page.locator("article").filter({has:page.getByRole("heading",{name:"CpiPOS-Communications",exact:true})}).locator("[data-level=unknown]:visible").first().waitFor();
     await page.getByText("บำรุงรักษา: 15",{exact:false}).waitFor();
     assert.equal(await page.locator("dialog[open]").count(),0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,"page horizontal overflow "+width);
     const details=page.getByRole("button",{name:"ดูรายละเอียด",exact:true}).first();
     await details.click();
-    const dialog=page.getByRole("dialog");
+    const dialog=page.locator("dialog[open]");
     await dialog.waitFor();
     await dialog.getByText("อันดับตารางที่ใช้พื้นที่สูงสุด").waitFor();
     await dialog.getByRole("combobox").selectOption("7");
@@ -66,7 +66,7 @@ try {
     await page.getByRole("button",{name:"คำนวณ / ดูรายละเอียด"}).click();
     await dialog.getByRole("combobox").selectOption({label:"3"});
     await dialog.getByRole("button",{name:"ปิด",exact:true}).click();
-    await page.getByText("$45",{exact:true}).waitFor();
+    await page.getByText("$45",{exact:true}).filter({visible:true}).waitFor();
     assert.deepEqual(errors,[]);
     await page.close();
     console.log("PASS isolated fixture browser viewport "+width);
@@ -75,10 +75,10 @@ try {
   await page.route("**/api/it-admin/v1/dashboard",r=>r.fulfill({json:{data:{checked_at:stamp,quota:{plan:"free"},databases:{business:source(106*mib,false,true),operational:source(30*mib)}}}}));
   await page.route("**/api/it-admin/v1/server-monitor/providers",r=>r.fulfill({status:503,body:"unavailable"}));
   await page.goto(origin+"?lang=en");
-  await page.getByText("Critical",{exact:true}).waitFor();
+  await page.locator("article").filter({has:page.getByRole("heading",{name:"CpiPOS-001",exact:true})}).locator("[data-level=critical]:visible").first().waitFor();
   await page.getByText("Latest status unavailable",{exact:true}).waitFor();
   await page.getByRole("button",{name:"Status legend"}).click();
-  await page.getByRole("dialog").getByRole("button",{name:"Close",exact:true}).click();
+  await page.locator("dialog[open]").getByRole("button",{name:"Close",exact:true}).click();
   await page.close();
   console.log("PASS read-only critical, provider failure, English labels");
 } finally {
