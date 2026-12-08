@@ -111,3 +111,27 @@ export function validateCounterSnapshot(raw:unknown,ref:string):CounterSnapshot|
  if(!cpu||!read||!write||cpu.some(x=>!cpuModes.has(x.labels.mode)||!x.labels.cpu))return null;
  return {at:v.at,boot,cpu,read,write};
 }
+
+/** Validate the stored scheduler reading before it reaches the browser. */
+export function parseScheduledReading(input:unknown):ManagementReading|null{
+ const obj=(v:unknown):Record<string,unknown>|null=>v!==null&&typeof v==="object"&&!Array.isArray(v)?v as Record<string,unknown>:null;
+ const r=obj(input);
+ if(!r||!Array.isArray(r.projects)||r.projects.length!==MONITOR_PROJECTS.length)return null;
+ const date=(v:unknown):string|null=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v))?v:null;
+ const number=(v:unknown,max=Number.MAX_SAFE_INTEGER):number|null=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=max?v:null;
+ const projects:HostReading[]=[];
+ for(const project of MONITOR_PROJECTS){
+  const found=r.projects.filter((v:unknown)=>obj(v)?.name===project.name);
+  if(found.length!==1)return null;
+  const row=obj(found[0])!;
+  const checkedAt=date(row.checkedAt);
+  const m=obj(row.metrics),s=obj(row.rates),seconds=number(s?.sampleSeconds,180);
+  const metrics=checkedAt&&m?{memoryPercent:number(m.memoryPercent,100),rootFilesystemPercent:number(m.rootFilesystemPercent,100),ioInProgress:number(m.ioInProgress)}:null;
+  const rates=metrics&&s&&seconds!==null&&seconds>=45?{cpuNonIdlePercent:number(s.cpuNonIdlePercent,100),diskReadBytesPerSecond:number(s.diskReadBytesPerSecond),diskWriteBytesPerSecond:number(s.diskWriteBytesPerSecond),sampleSeconds:seconds}:null;
+  const samplingSource= row.samplingSource==="durable"||row.samplingSource==="runtime"?row.samplingSource:"unavailable";
+  projects.push({name:project.name,checkedAt,metrics,rates,samplingSource});
+ }
+ const planCheckedAt=date(r.planCheckedAt);
+ const plan=planCheckedAt&&typeof r.plan==="string"&&["free","pro","team","enterprise"].includes(r.plan)?r.plan:null;
+ return {plan,planCheckedAt:plan?planCheckedAt:null,projects};
+}
