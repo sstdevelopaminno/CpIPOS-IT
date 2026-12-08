@@ -1,0 +1,41 @@
+import { ok } from "@/lib/http";
+import { guardItAdminError, ItAdminGuardError, requireItSupport } from "@/lib/it-admin-guard";
+import { readThroughRuntimeCache } from "@/lib/route-runtime-cache";
+import { MONITOR_ORG, MONITOR_PROJECTS, parseHostMetrics, parseManagementPlan, type ManagementReading } from "@/lib/server-monitor-management";
+export const dynamic="force-dynamic";
+const BASE="https://api.supabase.com/v1";
+const MAX_BYTES=2_000_000;
+async function readBounded(url:string,token:string):Promise<string|null>{
+ try{
+  const r=await fetch(url,{method:"GET",headers:{authorization:"Bearer "+token,accept:"application/json, text/plain"},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(6500)});
+  if(!r.ok||!r.body)return null;
+  const reader=r.body.getReader(),decoder=new TextDecoder();
+  let text="",size=0;
+  try{
+   for(;;){const chunk=await reader.read();if(chunk.done)break;size+=chunk.value.byteLength;if(size>MAX_BYTES){await reader.cancel();return null;}text+=decoder.decode(chunk.value,{stream:true});}
+   return text+decoder.decode();
+  }finally{reader.releaseLock();}
+ }catch{return null;}
+}
+async function load():Promise<ManagementReading>{
+ const token=process.env.CPI_MONITOR_MANAGEMENT_READ_TOKEN?.trim();
+ // Scoped PAT only: never fall back to classic PAT or project service key.
+ if(!token?.startsWith("sbp_fc"))return {plan:null,planCheckedAt:null,projects:MONITOR_PROJECTS.map(p=>({name:p.name,checkedAt:null,metrics:null}))};
+ const orgPromise=readBounded(BASE+"/organizations/"+MONITOR_ORG,token);
+ const projects=Promise.all(MONITOR_PROJECTS.map(async p=>{
+  const raw=await readBounded(BASE+"/projects/"+p.ref+"/analytics/endpoints/metrics",token);
+  return {name:p.name,checkedAt:raw!==null?new Date().toISOString():null,metrics:raw===null?null:parseHostMetrics(raw,p.ref)};
+ }));
+ const [org,readings]=await Promise.all([orgPromise,projects]);
+ let plan:string|null=null;
+ try{if(org!==null)plan=parseManagementPlan(JSON.parse(org));}catch{/* unknown */}
+ return {plan,planCheckedAt:plan?new Date().toISOString():null,projects:readings};
+}
+export async function GET(){
+ try{
+  const context=await requireItSupport();
+  if(context.profile.archived_at)throw new ItAdminGuardError("forbidden","IT account is archived.",403);
+  const {value}=await readThroughRuntimeCache({key:"it-server-monitor-management-v1",ttlMs:60_000,loader:load});
+  const response=ok(value);response.headers.set("cache-control","no-store");return response;
+ }catch(error){const response=guardItAdminError(error);response.headers.set("cache-control","no-store");return response;}
+}

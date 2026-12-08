@@ -43,6 +43,7 @@ try {
     await page.route("**/api/it-admin/v1/dashboard",r=>r.fulfill({json:{data:{checked_at:stamp,quota:{plan:"free"},databases:{business:source(106*mib),operational:source(30*mib,true)}}}}));
     await page.route("**/api/it-admin/v1/server-monitor/providers",r=>r.fulfill({json:{data:providers}}));
     await page.route("**/api/it-admin/v1/server-monitor/alerts",r=>r.fulfill({json:{data:registry}}));
+    await page.route("**/api/it-admin/v1/server-monitor/management",r=>r.fulfill({json:{data:{plan:"free",planCheckedAt:stamp,projects:[{name:"CpiPOS-001",checkedAt:stamp,metrics:{memoryPercent:42,rootFilesystemPercent:30,ioInProgress:2}}]}}}));
     await page.goto(origin);
     await page.getByText("21.2%",{exact:true}).waitFor();
     await page.locator("article").filter({has:page.getByRole("heading",{name:"CpiPOS-Communications",exact:true})}).locator("[data-level=unknown]:visible").first().waitFor();
@@ -54,6 +55,7 @@ try {
     const dialog=page.locator("dialog[open]");
     await dialog.waitFor();
     await dialog.getByText("อันดับตารางที่ใช้พื้นที่สูงสุด").waitFor();
+    await dialog.getByText("42.0%",{exact:true}).waitFor();
     await dialog.getByRole("combobox").selectOption("7");
     assert.equal(await page.locator("dialog[open]").count(),1);
     const bounds=await dialog.boundingBox();
@@ -81,6 +83,7 @@ try {
   await page.route("**/api/it-admin/v1/dashboard",r=>r.fulfill({json:{data:{checked_at:stamp,quota:{plan:"free"},databases:{business:source(106*mib,false,true),operational:source(30*mib)}}}}));
   await page.route("**/api/it-admin/v1/server-monitor/providers",r=>r.fulfill({status:503,body:"unavailable"}));
   await page.route("**/api/it-admin/v1/server-monitor/alerts",r=>r.fulfill({status:503,body:"unavailable"}));
+  await page.route("**/api/it-admin/v1/server-monitor/management",r=>r.fulfill({status:503,body:"unavailable"}));
   await page.goto(origin+"?lang=en");
   await page.getByRole("button",{name:"Open alert center"}).click();
   await page.locator("dialog[open]").getByText("Registry unavailable; this does not mean there are no alerts.",{exact:true}).waitFor();
