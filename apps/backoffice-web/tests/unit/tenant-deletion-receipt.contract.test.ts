@@ -36,6 +36,11 @@ describe("permanent tenant deletion: trustworthy post-commit reconciliation", ()
     expect(receiptRoute).toContain("const admin = await requireItSupport()");
     expect(receiptRoute.indexOf("await requireItSupport()")).toBeLessThan(receiptRoute.indexOf("await verifyCompletedDeletion("));
     expect(receiptRoute).toContain('"private, no-store"');
+    expect(receiptRoute).toContain("export async function POST");
+    expect(receiptRoute).not.toContain("searchParams");
+    expect(receiptRoute).toContain("readBoundedJson<unknown>(req, 1024)");
+    expect(receiptRoute.indexOf("await requireItSupport()")).toBeLessThan(receiptRoute.indexOf("await enforceRateLimit("));
+    expect(receiptRoute.indexOf("await enforceRateLimit(")).toBeLessThan(receiptRoute.indexOf("await verifyCompletedDeletion("));
     expect(receiptService).toContain('storage_cleanup_pending');
   });
 
@@ -77,8 +82,11 @@ describe("permanent tenant deletion: trustworthy post-commit reconciliation", ()
 
   it("uses read-only confirmation when the deletion response or stale selected tenant is missing", () => {
     expect(tenantControl).toContain('async function verifyTenantDeletionReceipt(');
-    expect(tenantControl).toContain('/deletion-receipt?store_code=');
-    expect(tenantControl).toContain('method: "GET"');
+    const client = tenantControl.slice(tenantControl.indexOf("async function verifyTenantDeletionReceipt("), tenantControl.indexOf("export function TenantControlCenter("));
+    expect(client).toContain('/deletion-receipt`');
+    expect(client).not.toContain('?store_code=');
+    expect(client).toContain('method: "POST"');
+    expect(client).toContain('body: JSON.stringify({ store_code: storeCode.trim() })');
     expect(tenantControl).toContain('if (payload.action === "delete_store")');
     expect(tenantControl).toContain('body?.data?.deleted === true && body.data.already_deleted === true');
     expect(tenantControl).toContain('fallbackStoreCode');
