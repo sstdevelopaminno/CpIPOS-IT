@@ -1,7 +1,7 @@
 export const MONITOR_PROJECTS = [{ref:"deejlitaivfnsbwqdugy",name:"CpiPOS-001"},{ref:"wznixoeezgyhtwurcswb",name:"CpiPOS-Communications"}] as const;
 export const MONITOR_ORG = "vercel_icfg_BmE86cVARhxUirnXfYwpx0yZ";
 export type HostMetrics = {memoryPercent:number|null;rootFilesystemPercent:number|null;ioInProgress:number|null};
-export type HostReading = {name:string;checkedAt:string|null;metrics:HostMetrics|null;rates?:HostRates|null};
+export type HostReading = {name:string;checkedAt:string|null;metrics:HostMetrics|null;rates?:HostRates|null;samplingSource?:"durable"|"runtime"|"unavailable"};
 export type ManagementReading = {plan:string|null;planCheckedAt:string|null;projects:HostReading[]};
 type Sample={labels:Record<string,string>;value:number;key:string};
 const names = new Set(["node_memory_MemTotal_bytes","node_memory_MemAvailable_bytes","node_filesystem_size_bytes","node_filesystem_avail_bytes","node_disk_io_now","node_cpu_seconds_total","node_disk_read_bytes_total","node_disk_written_bytes_total","node_boot_time_seconds"]);
@@ -82,4 +82,32 @@ export function deriveHostRates(previous:CounterSnapshot|null,current:CounterSna
  const sameDevice=current.read.length===1&&current.write.length===1&&current.read[0].key===current.write[0].key;
  // Repeated/stale scrape with no CPU progress is not evidence of zero disk traffic.
  return {cpuNonIdlePercent,diskReadBytesPerSecond:cpuNonIdlePercent!==null&&sameDevice&&Number.isFinite(read)?read:null,diskWriteBytesPerSecond:cpuNonIdlePercent!==null&&sameDevice&&Number.isFinite(write)?write:null,sampleSeconds:seconds};
+}
+
+export function validateCounterSnapshot(raw:unknown,ref:string):CounterSnapshot|null {
+ if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
+ const v=raw as Record<string,unknown>;
+ if(typeof v.at!=="number"||!Number.isSafeInteger(v.at)||v.at<=0)return null;
+ const sample=(raw:unknown):Sample|null=>{
+  if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
+  const s=raw as Record<string,unknown>;
+  if(typeof s.value!=="number"||!Number.isFinite(s.value)||s.value<0||typeof s.key!=="string"||s.key.length>2048||!s.labels||typeof s.labels!=="object"||Array.isArray(s.labels))return null;
+  const entries=Object.entries(s.labels);
+  if(entries.length>24||entries.some(([k,x])=>!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k)||typeof x!=="string"||x.length>256))return null;
+  const labels=Object.fromEntries(entries) as Record<string,string>;
+  if(labels.supabase_project_ref!==ref||labels.service_type!=="db"||JSON.stringify(entries.sort(([a],[b])=>a.localeCompare(b)))!==s.key)return null;
+  return {labels,value:s.value,key:s.key};
+ };
+ const boot=sample(v.boot);
+ if(!boot||boot.value<=0)return null;
+ const list=(raw:unknown):Sample[]|null=>{
+  if(!Array.isArray(raw)||raw.length>1024)return null;
+  const rows=raw.map(sample);
+  if(rows.some(x=>x===null))return null;
+  const valid=rows as Sample[];
+  return new Set(valid.map(x=>x.key)).size===valid.length?valid:null;
+ };
+ const cpu=list(v.cpu),read=list(v.read),write=list(v.write);
+ if(!cpu||!read||!write||cpu.some(x=>!cpuModes.has(x.labels.mode)||!x.labels.cpu))return null;
+ return {at:v.at,boot,cpu,read,write};
 }
