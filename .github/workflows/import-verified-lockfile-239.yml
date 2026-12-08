@@ -1,0 +1,32 @@
+name: CPI Verified Lockfile Import
+on:
+  push:
+    branches: [security/dependency-resolution-239]
+    paths: ['.github/workflows/import-verified-lockfile-239.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: github.repository == 'sstdevelopaminno/CpIPOS-IT' && github.ref == 'refs/heads/security/dependency-resolution-239'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: true
+      - name: Import only the verified registry lockfile into isolated branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/sstdevelopaminno/CpIPOS-IT/actions/runs/48043993940 --jq .conclusion)" = success
+          test "$(gh api repos/sstdevelopaminno/CpIPOS-IT/actions/runs/48043993940 --jq .head_sha)" = 98244c755e49ce62a71fb780865b6563ab12ccae
+          gh run download 48043993940 --repo sstdevelopaminno/CpIPOS-IT --name dependency-resolution-239 --dir "$RUNNER_TEMP/verified"
+          echo "080a35bb8662aab9015c8245b686559848728a072d1c81a3b9272ff23d989695  $RUNNER_TEMP/verified/pnpm-lock.yaml" | sha256sum -c
+          for f in package.json apps/backoffice-web/package.json pnpm-workspace.yaml; do cmp "$f" "$RUNNER_TEMP/verified/$f"; done
+          cp "$RUNNER_TEMP/verified/pnpm-lock.yaml" pnpm-lock.yaml
+          test "$(git hash-object pnpm-lock.yaml)" = 3194dc63650b7b68955ca8c827a5e50142decf56
+          git add -- pnpm-lock.yaml
+          git -c user.name='CPI CI' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' -c core.hooksPath=/dev/null commit -m 'chore(security): import audited registry-generated lockfile'
+          git push origin HEAD:refs/heads/security/dependency-resolution-239

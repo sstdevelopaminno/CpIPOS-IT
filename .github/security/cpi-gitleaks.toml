@@ -1,0 +1,75 @@
+title = "CPI verified narrow non-secret exceptions"
+[extend]
+useDefault = true
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Verified public Supabase publishable key in apps/backoffice-web/src/lib/env.ts"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^apps/backoffice-web/src/lib/env\.ts$''']
+regexes = ['''^sb_publishable_nGX5abZtEmd7Ynzyofop1A_caORaUII$''', '''^sb_publishable_1MbMKrhZkWIEv4PtRd4Hag_xzHOPlKY$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Verified public Supabase publishable key in apps/backoffice-web/src/lib/services/it-admin/website-contact-service.ts"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^apps/backoffice-web/src/lib/services/it-admin/website-contact-service\.ts$''']
+regexes = ['''^sb_publishable_G-lNDIwwsT7wthv4Ad4Qag_fz7R420Q$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Verified public Supabase publishable key in apps/backoffice-web/src/lib/services/it-admin/dashboard-overview-service.ts"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^apps/backoffice-web/src/lib/services/it-admin/dashboard-overview-service\.ts$''']
+regexes = ['''^sb_publishable_G-lNDIwwsT7wthv4Ad4Qag_fz7R420Q$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Verified public Supabase publishable key in supabase/control-plane-functions/cpipos-it-module-operational/index.ts"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^supabase/control-plane-functions/cpipos-it-module-operational/index\.ts$''']
+regexes = ['''^sb_publishable_nGX5abZtEmd7Ynzyofop1A_caORaUII$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Verified public Supabase publishable key in supabase/control-plane-functions/cpipos-it-dashboard-operational/index.ts"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^supabase/control-plane-functions/cpipos-it-dashboard-operational/index\.ts$''']
+regexes = ['''^sb_publishable_nGX5abZtEmd7Ynzyofop1A_caORaUII$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Verified public Supabase publishable key in supabase-communications/functions/cpipos-it-dashboard-operational/index.ts"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^supabase-communications/functions/cpipos-it-dashboard-operational/index\.ts$''']
+regexes = ['''^sb_publishable_nGX5abZtEmd7Ynzyofop1A_caORaUII$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Verified public Supabase publishable key in supabase-communications/functions/website-contact-api/index.ts"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^supabase-communications/functions/website-contact-api/index\.ts$''']
+regexes = ['''^sb_publishable_nGX5abZtEmd7Ynzyofop1A_caORaUII$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Browser local storage name, not a credential"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^apps/backoffice-web/src/components/pos/pos-sales-module\.tsx$''']
+regexes = ['''^pos_held_bills_v001$''']
+
+[[allowlists]]
+targetRules = ["linkedin-client-id"]
+description = "TypeScript linkedIncident identifier, not LinkedIn client ID"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^apps/backoffice-web/src/lib/services/it-admin/support-mail-store-context\.ts$''']
+regexes = ['''^linkedIncident$''']

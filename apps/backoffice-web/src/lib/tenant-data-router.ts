@@ -84,7 +84,7 @@ function globalCache() {
 
 function normalizeServerSecret(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
-  const normalized = value.trim().replace(/(?:\r\n|\n|\r)+$/g, "");
+  const normalized = value.trim();
   return normalized || undefined;
 }
 
