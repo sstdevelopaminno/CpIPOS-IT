@@ -22,6 +22,12 @@ def verify(directory):
             for finding in run["results"]:
                 findings += 1
                 print("CodeQL finding:", str(finding.get("ruleId", "unknown"))[:160])
+                for loc in finding.get("locations", [])[:3]:
+                    physical = loc.get("physicalLocation", {})
+                    uri = physical.get("artifactLocation", {}).get("uri", "")
+                    line = physical.get("region", {}).get("startLine", 0)
+                    if isinstance(uri, str) and len(uri) <= 300 and uri.startswith(("apps/", "packages/", "supabase/")) and "\\n" not in uri and "\\r" not in uri and isinstance(line, int):
+                        print("Location:", uri, line)
     print(f"CodeQL runs={runs}; findings={findings}")
     return 1 if findings else 0
 
