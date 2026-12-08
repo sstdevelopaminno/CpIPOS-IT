@@ -40,3 +40,4 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f supabase/verification/server-monitor-capacity-smoke.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/verification/server-monitor-provider-collector-smoke.sql
           psql -X -v ON_ERROR_STOP=1 -f supabase/verification/server-monitor-host-baseline-smoke.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/verification/server-monitor-host-scheduler-smoke.sql
