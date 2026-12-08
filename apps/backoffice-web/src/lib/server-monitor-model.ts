@@ -1,0 +1,52 @@
+export type Severity = "normal" | "watch" | "warning" | "critical" | "unknown";
+export function capacityLevel(percent: number | null): Severity {
+  if (percent === null || !Number.isFinite(percent) || percent < 0) return "unknown";
+  if (percent >= 90) return "critical";
+  if (percent >= 75) return "warning";
+  if (percent >= 60) return "watch";
+  return "normal";
+}
+export function providerLevel(indicator: unknown): Severity {
+  switch (indicator) {
+    case "none": return "normal";
+    case "maintenance": return "watch";
+    case "minor": return "watch";
+    case "major": return "warning";
+    case "critical": return "critical";
+    default: return "unknown";
+  }
+}
+export const PROVIDERS = [
+  { name: "Supabase", url: "https://status.supabase.com", regions: ["ap-south-1", "ap-southeast-1"] },
+  { name: "Vercel", url: "https://www.vercel-status.com", regions: [] },
+  { name: "GitHub", url: "https://www.githubstatus.com", regions: [] },
+  { name: "Cloudflare", url: "https://www.cloudflarestatus.com", regions: [] }
+] as const;
+export type ProviderNotice = { id: string; name: string; status: string; impact: string; updatedAt: string | null; startsAt: string | null; endsAt: string | null; kind: "incident" | "maintenance"; detail: string };
+export type ProviderStatus = { name: string; url: string; checkedAt: string; level: Severity; description: string; notices: ProviderNotice[] };
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+function str(value: unknown, limit = 300): string { return typeof value === "string" ? value.slice(0, limit) : ""; }
+function date(value: unknown): string | null {
+  const s = str(value);
+  return s && Number.isFinite(Date.parse(s)) ? s : null;
+}
+export function parseProviderSummary(provider: typeof PROVIDERS[number], raw: unknown, checkedAt: string): ProviderStatus {
+  const root = record(raw), status = record(root.status);
+  const level = providerLevel(status.indicator);
+  if (level === "unknown" || !Array.isArray(root.incidents) || !Array.isArray(root.scheduled_maintenances)) {
+    return { name: provider.name, url: provider.url, checkedAt, level: "unknown", description: "Status feed incomplete", notices: [] };
+  }
+  const notices: ProviderNotice[] = [];
+  for (const [kind, rows] of [["incident", root.incidents], ["maintenance", root.scheduled_maintenances]] as const) {
+    for (const item of rows.slice(0, 30)) {
+      const row = record(item), id = str(row.id), name = str(row.name), state = str(row.status);
+      if (!id || !name || !state || ["resolved", "completed", "postmortem"].includes(state)) continue;
+      const updates = Array.isArray(row.incident_updates) ? row.incident_updates : [];
+      const latest = updates.map(record).sort((a,b) => (Date.parse(str(b.updated_at || b.created_at)) || 0) - (Date.parse(str(a.updated_at || a.created_at)) || 0))[0];
+      notices.push({ id, name, status: state, impact: str(row.impact), updatedAt: date(row.updated_at), startsAt: date(row.scheduled_for), endsAt: date(row.scheduled_until), kind, detail: str(latest?.body, 1200) });
+    }
+  }
+  return { name: provider.name, url: provider.url, checkedAt, level, description: str(status.description), notices };
+}
