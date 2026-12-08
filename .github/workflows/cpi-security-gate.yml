@@ -89,12 +89,12 @@ jobs:
           umask 077
           status=0
           trap 'rm -f "$RUNNER_TEMP/cpi-secret-tree.json" "$RUNNER_TEMP/cpi-secret-range.json"' EXIT
-          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner --exit-code 1 --report-format json --report-path "$RUNNER_TEMP/cpi-secret-tree.json" . || status=1
+          "$RUNNER_TEMP/gitleaks" dir --config .github/security/cpi-gitleaks.toml --redact=100 --no-banner --exit-code 1 --report-format json --report-path "$RUNNER_TEMP/cpi-secret-tree.json" . || status=1
           python3 scripts/security/summarize-gitleaks.py "$RUNNER_TEMP/cpi-secret-tree.json" snapshot || status=1
           if [ -n "$BASE_SHA" ]; then
             [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]]
             git cat-file -e "$BASE_SHA^{commit}"
-            "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner --exit-code 1 --report-format json --report-path "$RUNNER_TEMP/cpi-secret-range.json" --log-opts="$BASE_SHA..HEAD" . || status=1
+            "$RUNNER_TEMP/gitleaks" git --config .github/security/cpi-gitleaks.toml --redact=100 --no-banner --exit-code 1 --report-format json --report-path "$RUNNER_TEMP/cpi-secret-range.json" --log-opts="$BASE_SHA..HEAD" . || status=1
             python3 scripts/security/summarize-gitleaks.py "$RUNNER_TEMP/cpi-secret-range.json" pr-range || status=1
           fi
           exit "$status"

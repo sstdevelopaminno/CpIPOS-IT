@@ -159,27 +159,8 @@ type LifecycleRow = {
   metadata: unknown;
 };
 
-export type TenantControlAction =
-  | "update_profile"
-  | "create_branch"
-  | "update_branch"
-  | "update_contract"
-  | "grant_promo_extension"
-  | "update_custom_package_terms"
-  | "apply_custom_provisioning_limits"
-  | "approve_custom_terms_draft"
-  | "approve_custom_package_request"
-  | "prepare_paid_package"
-  | "change_package"
-  | "set_it_test_mode"
-  | "update_sales_modes"
-  | "suspend_package"
-  | "resume_package"
-  | "cancel_subscription"
-  | "deactivate_store"
-  | "reactivate_store"
-  | "delete_store";
-
+export type { TenantControlAction } from "@/lib/tenant-control-policy";
+import { authorizeTenantAction, type TenantControlAction } from "@/lib/tenant-control-policy";
 export type TenantControlInput = {
   action?: string;
   display_name?: string;
@@ -242,35 +223,6 @@ function asRecord(value: unknown): JsonRecord {
   return value && typeof value === "object" && !Array.isArray(value) ? { ...(value as JsonRecord) } : {};
 }
 
-export function requireAction(raw: unknown): TenantControlAction {
-  if (typeof raw !== "string") throw new ItAdminGuardError("invalid_tenant_action", "Unknown tenant control action.", 422);
-  const action = raw as TenantControlAction;
-  const allowed: TenantControlAction[] = [
-    "update_profile",
-    "create_branch",
-    "update_branch",
-    "update_contract",
-    "grant_promo_extension",
-    "update_custom_package_terms",
-    "apply_custom_provisioning_limits",
-    "approve_custom_terms_draft",
-    "approve_custom_package_request",
-    "prepare_paid_package",
-    "change_package",
-    "set_it_test_mode",
-    "update_sales_modes",
-    "suspend_package",
-    "resume_package",
-    "cancel_subscription",
-    "deactivate_store",
-    "reactivate_store",
-    "delete_store"
-  ];
-  if (!allowed.includes(action)) {
-    throw new ItAdminGuardError("invalid_tenant_action", "Unknown tenant control action.", 422);
-  }
-  return action;
-}
 
 function requireBillingCycle(value: unknown, fallback = "monthly") {
   const cycle = cleanText(value, 20) || fallback;
@@ -711,13 +663,7 @@ export async function loadTenantControlCenter(context: ItAdminContext, tenantId:
 }
 
 export async function applyTenantControlAction(context: ItAdminContext, tenantId: string, input: TenantControlInput) {
-  const action = requireAction(input.action);
-  if (context.profile.is_active !== true || context.profile.archived_at || !["it_admin", "it_support"].includes(String(context.profile.platform_role)) || !["it_admin", "it_support"].includes(String(context.auth.platformRole))) {
-    throw new ItAdminGuardError("forbidden", "Current IT privileges are required.", 403);
-  }
-  if (action === "delete_store" && (context.auth.platformRole !== "it_support" || context.profile.platform_role !== "it_support")) {
-    throw new ItAdminGuardError("tenant_delete_it_support_required", "Only IT Support may finalize a permanent deletion.", 403);
-  }
+  const action = authorizeTenantAction(context, input.action);
   const tenant = await loadTenant(context, tenantId);
   const now = new Date().toISOString();
 

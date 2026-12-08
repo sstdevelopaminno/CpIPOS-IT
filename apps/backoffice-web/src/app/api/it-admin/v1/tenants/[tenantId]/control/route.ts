@@ -2,10 +2,10 @@ import { readBoundedJson } from "@/lib/server/limited-json";
 import { fail, ok } from "@/lib/http";
 import { assertItSupportAction, guardItAdminError, ItAdminGuardError, parseTenantParam, requireItAdmin } from "@/lib/it-admin-guard";
 import { enforceRateLimit } from "@/lib/server/rate-limit";
+import { authorizeTenantAction } from "@/lib/tenant-control-policy";
 import {
   applyTenantControlAction,
   loadTenantControlCenter,
-  requireAction,
   type TenantControlInput
 } from "@/lib/services/it-admin/tenant-control-service";
 
@@ -23,6 +23,7 @@ async function verifyCompletedDeletion(
   tenantId: string,
   confirmationCode: string
 ): Promise<DeleteReceipt | null> {
+  assertItSupportAction(admin, "เฉพาะ IT Support เท่านั้นที่ตรวจสอบหลักฐานการลบถาวรได้");
   if (!/^[0-9a-z-]{4,80}$/i.test(confirmationCode)) return null;
   const [tenantResult, auditResult] = await Promise.all([
     admin.supabase.from("tenants").select("id").eq("id", tenantId).maybeSingle<{ id: string }>(),
@@ -100,10 +101,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
 
     const body = await readBoundedJson<TenantControlInput | null>(req, 32_768);
     if (!body || typeof body !== "object" || Array.isArray(body)) return fail("invalid_body", "Request body is required.", 422);
-    const action = requireAction(body.action);
-    if (action === "delete_store") {
-      assertItSupportAction(admin, "IT Admin ไม่มีสิทธิ์ลบร้านถาวร; ใช้ IT Support สำหรับรายการนี้");
-    }
+    const action = authorizeTenantAction(admin, body.action);
 
     let data: Awaited<ReturnType<typeof applyTenantControlAction>> | DeleteReceipt;
     try {
