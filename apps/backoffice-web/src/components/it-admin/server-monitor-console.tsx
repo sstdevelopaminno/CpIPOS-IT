@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Language } from "@/lib/i18n";
-import { capacityRisk, providerLevel, isFreshReading, type ResourceReading, type ProviderStatus, type Severity } from "@/lib/server-monitor-model";
+import { capacityRisk, providerLevel, isFreshReading, collectorFresh, type AlertRegistry, type ResourceReading, type ProviderStatus, type Severity } from "@/lib/server-monitor-model";
 import styles from "./server-monitor-console.module.css";
 type Metrics = { resources?: ResourceReading | null; database_bytes: number; quota_bytes: number; remaining_bytes: number; usage_percent: number; connections_total: number; connections_active: number; checked_at: string | null; top_tables: { schema: string; table: string; total_bytes: number; estimated_rows: number }[] };
 type Source = { ready: boolean; enabled: boolean; data: Metrics | null; duration_ms: number | null };
@@ -55,6 +55,27 @@ function Stamp({ value, language }: { value: string | null; language: Language }
 function Badge({ level, language }: { level: Severity; language: Language }) { return <span className={styles.badge} data-level={level}><i aria-hidden="true" />{labels[language][level]}</span>; }
 function ServerIcon() { return <svg aria-hidden="true" width="36" height="36" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3" y="4" width="26" height="10" rx="3"/><rect x="3" y="18" width="26" height="10" rx="3"/><path d="M8 9h2m4 0h2m-8 14h2m4 0h2m5-14h4m-4 14h4"/></svg>; }
 function mib(bytes: number) { return (bytes / 1048576).toFixed(2); }
+function AlertRegistryPanel({language}:{language:Language}) {
+ const th=language==="th";
+ const {data,failed,loading,observedAt}=usePoll<AlertRegistry>("/api/it-admin/v1/server-monitor/alerts");
+ const [filter,setFilter]=useState<"open"|"all">("open");
+ const ready=!failed&&data!==null;
+ const fresh=ready&&collectorFresh(data,observedAt);
+ const rows=ready?data.notices.filter(n=>filter==="all"||!n.resolvedAt):[];
+ return <div className={styles.summaryActions} aria-label={th?"ศูนย์แจ้งเตือนย้อนหลัง":"Durable alert registry"}>
+   <span role="status"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>{" "}{th?"เหตุการณ์ที่บันทึกไว้":"Recorded open alerts"}: {ready?data.openCount:"—"} · {loading&&!data?(th?"กำลังตรวจสอบ":"Checking"):fresh?(th?"ข้อมูล Collector ล่าสุด":"Collector current"):(th?"ยังยืนยัน Collector ไม่ได้":"Collector not verified")}</span>
+   <DetailDialog title={th?"ประวัติแจ้งเตือน Server":"Server alert history"} language={language} trigger={th?"เปิดศูนย์แจ้งเตือน":"Open alert center"}>
+    {!ready?<p role="status">{th?"ยังไม่สามารถอ่าน Alert Registry ได้ ไม่ถือว่าไม่มีเหตุการณ์":"Registry unavailable; this does not mean there are no alerts."}</p>:<>
+      {!fresh&&<p role="alert">{th?"ข้อมูลอาจไม่ครบหรือเก่า ตรวจสอบสถานะต้นทางด้วย":"Collector information may be stale or incomplete."}</p>}
+      <p>{th?"สถานะทั่วโลก ไม่ใช่การยืนยันผลกระทบ CPI":"Global provider notices, not confirmed CPI impact."}</p>
+      <div className={styles.summaryActions}><label>{th?"แสดง":"Show"} <select value={filter} onChange={e=>setFilter(e.target.value==="all"?"all":"open")}><option value="open">{th?"ยังไม่ปิด":"Open"}</option><option value="all">{th?"รวมประวัติ":"History"}</option></select></label><small>{th?"รายการล่าสุดไม่เกิน 60":"Up to 60 recent notices"}</small></div>
+      {data.providers.map(x=><div className={styles.costRow} key={x.provider}><strong>{x.provider}</strong><small><Stamp value={x.checkedAt} language={language}/></small><Badge level={x.complete&&x.checkedAt&&Date.parse(x.checkedAt)<=observedAt+30000&&observedAt-Date.parse(x.checkedAt)<=900000?x.level:"unknown"} language={language}/></div>)}
+      {!rows.length&&<p>{th?"ไม่มีรายการที่อ่านได้ตามตัวกรอง":"No matching recorded notices."}</p>}
+      {rows.map(n=><article className={styles.notice} key={n.provider+n.kind+n.id}><Badge level={n.resolvedAt?"unknown":n.kind==="maintenance"?"watch":providerLevel(n.impact)} language={language}/><div><strong>{n.provider} · {n.title}</strong><small>{n.state} · {th?"พบครั้งแรก":"First seen"}: <Stamp value={n.firstSeen} language={language}/></small><small>{th?"พบล่าสุด":"Last seen"}: <Stamp value={n.lastSeen} language={language}/></small>{n.resolvedAt&&<small>{th?"ปิดรายการ":"Closed"}: <Stamp value={n.resolvedAt} language={language}/></small>}{n.scheduledFor&&<small>{th?"เริ่มบำรุงรักษา":"Maintenance start"}: <Stamp value={n.scheduledFor} language={language}/></small>}<p className={styles.detail}>{n.detail}</p></div></article>)}
+    </>}
+   </DetailDialog>
+ </div>;
+}
 export function ProviderStatusPanel({ language, compact = false }: { language: Language; compact?: boolean }) {
   const th = language === "th";
   const { data, failed, loading, refresh, observedAt } = usePoll<ProviderStatus[]>("/api/it-admin/v1/server-monitor/providers");
@@ -66,6 +87,7 @@ export function ProviderStatusPanel({ language, compact = false }: { language: L
   const scheduled = notices.filter(n=>n.kind==="maintenance");
   return <section className={styles.panel} aria-label={th ? "สถานะผู้ให้บริการ" : "Provider status"}>
     <header className={styles.heading}><div><h3>{th ? "สถานะผู้ให้บริการและประกาศ" : "Provider status & notices"}</h3><small>{th ? "สถานะทั่วโลก · ไม่ใช่การยืนยันผลกระทบ CPI" : "Global status · CPI impact not confirmed"}</small></div>{!compact && <button type="button" disabled={loading} onClick={() => void refresh()}>{th ? "รีเฟรช" : "Refresh"}</button>}</header>
+    <AlertRegistryPanel language={language}/>
     {unknown ? <p role="status">{loading ? (th ? "กำลังตรวจสอบ..." : "Checking...") : (th ? "ไม่สามารถยืนยันสถานะล่าสุดได้" : "Latest status unavailable")}</p> : <>
       <div className={styles.providerSummary}>{providers?.map(p => <div className={styles.providerMini} key={p.name}><ServerIcon/><strong>{p.name}</strong><Badge level={p.level} language={language}/></div>)}</div>
       <div className={styles.summaryActions}>

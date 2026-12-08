@@ -36,11 +36,13 @@ try {
     return {enabled:true,ready:true,duration_ms:150,data:{database_bytes:bytes,quota_bytes:500*mib,remaining_bytes:500*mib-bytes,usage_percent:bytes/(500*mib)*100,connections_total:15,connections_active:2,checked_at:checked,top_tables:Array.from({length:8},(_,i)=>({schema:"public",table:"long_fixture_table_name_"+i,total_bytes:(8-i)*mib,estimated_rows:100})),resources:{cluster_bytes:bytes,max_connections:60,cluster_connections:23,read_only:readOnly,storage_bytes:29*mib,storage_objects:201,storage_checked_at:stamp,history:[{at:new Date(now-86400000).toISOString(),bytes:bytes-mib},{at:stamp,bytes}]}}};
   }
   const providers=["Supabase","Vercel","GitHub","Cloudflare"].map((name,i)=>({name,url:"https://example.invalid",checkedAt:stamp,level:i===0?"watch":"normal",description:"Fixture only",notices:i===0?Array.from({length:15},(_,j)=>({id:"n"+j,name:"Maintenance fixture "+j,status:"scheduled",impact:"maintenance",updatedAt:stamp,startsAt:stamp,endsAt:stamp,kind:"maintenance",detail:"Long maintenance fixture ".repeat(30)})):[]}));
+  const registry={providers:providers.map(p=>({provider:p.name,checkedAt:stamp,level:p.level,complete:true})),openCount:1,notices:[{provider:"Supabase",kind:"incident",id:"incident1",title:"Durable incident fixture",state:"investigating",impact:"major",firstSeen:stamp,lastSeen:stamp,resolvedAt:null,detail:"Fixture",scheduledFor:null,scheduledUntil:null}]};
   for(const width of [360,390,768,1280,1440]){
     const page=await browser.newPage({viewport:{width,height:width<800?740:900},isMobile:width<500,hasTouch:width<500});
     const errors=[];page.on("pageerror",e=>errors.push(e.message));
     await page.route("**/api/it-admin/v1/dashboard",r=>r.fulfill({json:{data:{checked_at:stamp,quota:{plan:"free"},databases:{business:source(106*mib),operational:source(30*mib,true)}}}}));
     await page.route("**/api/it-admin/v1/server-monitor/providers",r=>r.fulfill({json:{data:providers}}));
+    await page.route("**/api/it-admin/v1/server-monitor/alerts",r=>r.fulfill({json:{data:registry}}));
     await page.goto(origin);
     await page.getByText("21.2%",{exact:true}).waitFor();
     await page.locator("article").filter({has:page.getByRole("heading",{name:"CpiPOS-Communications",exact:true})}).locator("[data-level=unknown]:visible").first().waitFor();
@@ -63,6 +65,10 @@ try {
     await dialog.getByText("Maintenance fixture 14",{exact:false}).waitFor();
     assert.ok(await dialog.evaluate(el=>Array.from(el.querySelectorAll("div")).some(d=>getComputedStyle(d).overflowY==="auto"&&d.scrollHeight>d.clientHeight)),"long notice scroll");
     await dialog.getByRole("button",{name:"ปิด",exact:true}).click();
+    await page.getByRole("button",{name:"เปิดศูนย์แจ้งเตือน"}).click();
+    await dialog.getByText("Supabase · Durable incident fixture",{exact:true}).waitFor();
+    await dialog.getByRole("combobox").selectOption("all");
+    await dialog.getByRole("button",{name:"ปิด",exact:true}).click();
     await page.getByRole("button",{name:"คำนวณ / ดูรายละเอียด"}).click();
     await dialog.getByRole("combobox").selectOption({label:"3"});
     await dialog.getByRole("button",{name:"ปิด",exact:true}).click();
@@ -74,7 +80,11 @@ try {
   const page=await browser.newPage({viewport:{width:390,height:740}});
   await page.route("**/api/it-admin/v1/dashboard",r=>r.fulfill({json:{data:{checked_at:stamp,quota:{plan:"free"},databases:{business:source(106*mib,false,true),operational:source(30*mib)}}}}));
   await page.route("**/api/it-admin/v1/server-monitor/providers",r=>r.fulfill({status:503,body:"unavailable"}));
+  await page.route("**/api/it-admin/v1/server-monitor/alerts",r=>r.fulfill({status:503,body:"unavailable"}));
   await page.goto(origin+"?lang=en");
+  await page.getByRole("button",{name:"Open alert center"}).click();
+  await page.locator("dialog[open]").getByText("Registry unavailable; this does not mean there are no alerts.",{exact:true}).waitFor();
+  await page.locator("dialog[open]").getByRole("button",{name:"Close",exact:true}).click();
   await page.locator("article").filter({has:page.getByRole("heading",{name:"CpiPOS-001",exact:true})}).locator("[data-level=critical]:visible").first().waitFor();
   await page.getByText("Latest status unavailable",{exact:true}).waitFor();
   await page.getByRole("button",{name:"Status legend"}).click();

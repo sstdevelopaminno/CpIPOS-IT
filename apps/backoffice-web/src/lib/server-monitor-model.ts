@@ -72,3 +72,25 @@ export function parseResourceReading(raw: unknown): ResourceReading | null {
 export function capacityRisk(percent: number | null, readOnly: boolean | null | undefined): Severity {
   return readOnly === true ? "critical" : capacityLevel(percent);
 }
+
+export type RegistryNotice = { provider:string; kind:"incident"|"maintenance"; id:string; title:string; state:string; impact:string; firstSeen:string; lastSeen:string; resolvedAt:string|null; detail:string; scheduledFor:string|null; scheduledUntil:string|null };
+export type AlertRegistry = { providers:{provider:string;checkedAt:string|null;level:Severity;complete:boolean}[]; openCount:number; notices:RegistryNotice[] };
+export function parseAlertRegistry(raw:unknown):AlertRegistry|null {
+ const r=record(raw);
+ if (!Array.isArray(r.providers)||!Array.isArray(r.notices)||typeof r.open_count!=="number"||!Number.isSafeInteger(r.open_count)||r.open_count<0) return null;
+ const names=new Set<string>(PROVIDERS.map(p=>p.name));
+ const providers=r.providers.flatMap(x=>{const v=record(x),provider=str(v.provider);return names.has(provider)?[{provider,checkedAt:date(v.checked_at),level:providerLevel(v.indicator),complete:v.feed_complete===true}]:[];});
+ if (providers.length!==4||new Set(providers.map(x=>x.provider)).size!==4) return null;
+ const notices=r.notices.slice(0,60).flatMap(x=>{
+  const v=record(x),provider=str(v.provider),kind=v.kind,id=str(v.notice_id,200),firstSeen=date(v.first_seen),lastSeen=date(v.last_seen);
+  if(!names.has(provider)||(kind!=="incident"&&kind!=="maintenance")||!id||!firstSeen||!lastSeen) return [];
+  const resolvedAt=date(v.resolved_at);
+  if(v.resolved_at!=null&&!resolvedAt)return [];
+  return [{provider,kind,id,title:str(v.title),state:str(v.state,80),impact:str(v.impact,80),firstSeen,lastSeen,resolvedAt,detail:str(v.detail,1200),scheduledFor:date(v.scheduled_for),scheduledUntil:date(v.scheduled_until)} satisfies RegistryNotice];
+ });
+ if(notices.length!==r.notices.length||r.open_count<notices.filter(n=>!n.resolvedAt).length)return null;
+ return {providers,openCount:r.open_count,notices};
+}
+export function collectorFresh(registry:AlertRegistry,observedAt:number):boolean {
+ return registry.providers.every(p=>p.checkedAt!==null&&Date.parse(p.checkedAt)<=observedAt+30_000&&observedAt-Date.parse(p.checkedAt)<=900_000&&p.complete&&p.level!=="unknown");
+}
