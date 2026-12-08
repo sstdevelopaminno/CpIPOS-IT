@@ -1,11 +1,11 @@
 export const MONITOR_PROJECTS = [{ref:"deejlitaivfnsbwqdugy",name:"CpiPOS-001"},{ref:"wznixoeezgyhtwurcswb",name:"CpiPOS-Communications"}] as const;
 export const MONITOR_ORG = "vercel_icfg_BmE86cVARhxUirnXfYwpx0yZ";
 export type HostMetrics = {memoryPercent:number|null;rootFilesystemPercent:number|null;ioInProgress:number|null};
-export type HostReading = {name:string;checkedAt:string|null;metrics:HostMetrics|null};
+export type HostReading = {name:string;checkedAt:string|null;metrics:HostMetrics|null;rates?:HostRates|null};
 export type ManagementReading = {plan:string|null;planCheckedAt:string|null;projects:HostReading[]};
 type Sample={labels:Record<string,string>;value:number;key:string};
-const names = new Set(["node_memory_MemTotal_bytes","node_memory_MemAvailable_bytes","node_filesystem_size_bytes","node_filesystem_avail_bytes","node_disk_io_now"]);
-export function parseHostMetrics(input:string,ref:string):HostMetrics {
+const names = new Set(["node_memory_MemTotal_bytes","node_memory_MemAvailable_bytes","node_filesystem_size_bytes","node_filesystem_avail_bytes","node_disk_io_now","node_cpu_seconds_total","node_disk_read_bytes_total","node_disk_written_bytes_total","node_boot_time_seconds"]);
+function parseSeries(input:string,ref:string):Map<string,Sample[]> {
  const series=new Map<string,Sample[]>();
  for(const line of input.split(/\r?\n/)){
   const m=/^([a-zA-Z_:][a-zA-Z0-9_:]*)\{([^}]*)\}\s+([^\s]+)(?:\s+\d+)?\s*$/.exec(line);
@@ -24,6 +24,10 @@ export function parseHostMetrics(input:string,ref:string):HostMetrics {
   const key=JSON.stringify(Object.entries(labels).sort(([a],[b])=>a.localeCompare(b)));
   const rows=series.get(m[1])??[];rows.push({labels,value,key});series.set(m[1],rows);
  }
+ return series;
+}
+export function parseHostMetrics(input:string,ref:string):HostMetrics {
+ const series=parseSeries(input,ref);
  function percentage(total:string,available:string,filter:(v:Sample)=>boolean):number|null{
   const a=(series.get(total)??[]).filter(filter),b=(series.get(available)??[]).filter(filter);
   if(a.length!==1||b.length!==1||a[0].key!==b[0].key||a[0].value<=0||b[0].value>a[0].value)return null;
@@ -39,4 +43,43 @@ export function parseManagementPlan(raw:unknown):string|null{
  const r=raw as Record<string,unknown>;
  if(r.id!==MONITOR_ORG&&r.slug!==MONITOR_ORG)return null;
  return typeof r.plan==="string"&&["free","pro","team","enterprise"].includes(r.plan)?r.plan:null;
+}
+
+export type HostRates={cpuNonIdlePercent:number|null;diskReadBytesPerSecond:number|null;diskWriteBytesPerSecond:number|null;sampleSeconds:number};
+export type CounterSnapshot={at:number;boot:Sample|null;cpu:Sample[];read:Sample[];write:Sample[]};
+const cpuModes=new Set(["user","nice","system","idle","iowait","irq","softirq","steal"]);
+export function parseCounterSnapshot(input:string,ref:string,at:number):CounterSnapshot{
+ const series=parseSeries(input,ref);
+ const boot=series.get("node_boot_time_seconds")??[];
+ return {at,boot:boot.length===1&&boot[0].value>0?boot[0]:null,cpu:(series.get("node_cpu_seconds_total")??[]).filter(s=>cpuModes.has(s.labels.mode)&&Boolean(s.labels.cpu)),read:series.get("node_disk_read_bytes_total")??[],write:series.get("node_disk_written_bytes_total")??[]};
+}
+function deltas(a:Sample[],b:Sample[]):{row:Sample;delta:number}[]|null{
+ if(!a.length||a.length!==b.length||a.length>1024)return null;
+ const before=new Map(a.map(r=>[r.key,r.value]));
+ if(before.size!==a.length||new Set(b.map(r=>r.key)).size!==b.length)return null;
+ const out=[];
+ for(const row of b){const prev=before.get(row.key);if(prev===undefined||row.value<prev)return null;out.push({row,delta:row.value-prev});}
+ return out;
+}
+export function deriveHostRates(previous:CounterSnapshot|null,current:CounterSnapshot):HostRates|null{
+ if(!previous||!previous.boot||!current.boot||previous.boot.key!==current.boot.key||previous.boot.value!==current.boot.value)return null;
+ const seconds=(current.at-previous.at)/1000;
+ if(!Number.isFinite(seconds)||seconds<45||seconds>180)return null;
+ const cpu=deltas(previous.cpu,current.cpu);
+ let cpuNonIdlePercent:number|null=null;
+ if(cpu){
+  const groups=new Map<string,typeof cpu>();
+  for(const item of cpu){const key=JSON.stringify(Object.entries(item.row.labels).filter(([k])=>k!=="mode").sort(([a],[b])=>a.localeCompare(b)));const group=groups.get(key)??[];group.push(item);groups.set(key,group);}
+  // Require the full Linux mode set per CPU and a plausible elapsed counter total.
+  if([...groups.values()].every(g=>g.length===cpuModes.size&&new Set(g.map(i=>i.row.labels.mode)).size===cpuModes.size)){
+   const total=cpu.reduce((s,i)=>s+i.delta,0),idle=cpu.filter(i=>i.row.labels.mode==="idle").reduce((s,i)=>s+i.delta,0);
+   if(total>=seconds*groups.size*.5&&total<=seconds*groups.size*1.5&&idle<=total)cpuNonIdlePercent=(1-idle/total)*100;
+  }
+ }
+ // A single matching device avoids double-counting partitions and layered block devices.
+ const rate=(a:Sample[],b:Sample[])=>a.length===1&&b.length===1&&Boolean(b[0].labels.device)?(deltas(a,b)?.[0].delta??NaN)/seconds:NaN;
+ const read=rate(previous.read,current.read),write=rate(previous.write,current.write);
+ const sameDevice=current.read.length===1&&current.write.length===1&&current.read[0].key===current.write[0].key;
+ // Repeated/stale scrape with no CPU progress is not evidence of zero disk traffic.
+ return {cpuNonIdlePercent,diskReadBytesPerSecond:cpuNonIdlePercent!==null&&sameDevice&&Number.isFinite(read)?read:null,diskWriteBytesPerSecond:cpuNonIdlePercent!==null&&sameDevice&&Number.isFinite(write)?write:null,sampleSeconds:seconds};
 }

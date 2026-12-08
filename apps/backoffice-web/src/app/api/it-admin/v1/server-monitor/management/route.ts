@@ -1,10 +1,12 @@
 import { ok } from "@/lib/http";
 import { guardItAdminError, ItAdminGuardError, requireItSupport } from "@/lib/it-admin-guard";
 import { readThroughRuntimeCache } from "@/lib/route-runtime-cache";
-import { MONITOR_ORG, MONITOR_PROJECTS, parseHostMetrics, parseManagementPlan, type ManagementReading } from "@/lib/server-monitor-management";
+import { MONITOR_ORG, MONITOR_PROJECTS, parseHostMetrics, parseManagementPlan, parseCounterSnapshot, deriveHostRates, type CounterSnapshot, type ManagementReading } from "@/lib/server-monitor-management";
 export const dynamic="force-dynamic";
 const BASE="https://api.supabase.com/v1";
 const MAX_BYTES=2_000_000;
+// Bounded, process-local warm-instance baseline; cold starts return unknown rates.
+const baselines=new Map<string,CounterSnapshot>();
 async function readBounded(url:string,token:string):Promise<string|null>{
  try{
   const r=await fetch(url,{method:"GET",headers:{authorization:"Bearer "+token,accept:"application/json, text/plain"},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(6500)});
@@ -20,11 +22,15 @@ async function readBounded(url:string,token:string):Promise<string|null>{
 async function load():Promise<ManagementReading>{
  const token=process.env.CPI_MONITOR_MANAGEMENT_READ_TOKEN?.trim();
  // Scoped PAT only: never fall back to classic PAT or project service key.
- if(!token?.startsWith("sbp_fc"))return {plan:null,planCheckedAt:null,projects:MONITOR_PROJECTS.map(p=>({name:p.name,checkedAt:null,metrics:null}))};
+ if(!token?.startsWith("sbp_fc")){baselines.clear();return {plan:null,planCheckedAt:null,projects:MONITOR_PROJECTS.map(p=>({name:p.name,checkedAt:null,metrics:null,rates:null}))};}
  const orgPromise=readBounded(BASE+"/organizations/"+MONITOR_ORG,token);
  const projects=Promise.all(MONITOR_PROJECTS.map(async p=>{
   const raw=await readBounded(BASE+"/projects/"+p.ref+"/analytics/endpoints/metrics",token);
-  return {name:p.name,checkedAt:raw!==null?new Date().toISOString():null,metrics:raw===null?null:parseHostMetrics(raw,p.ref)};
+  if(raw===null){baselines.delete(p.ref);return {name:p.name,checkedAt:null,metrics:null,rates:null};}
+  const now=Date.now(),current=parseCounterSnapshot(raw,p.ref,now),previous=baselines.get(p.ref)??null;
+  const rates=deriveHostRates(previous,current);
+  baselines.set(p.ref,current);
+  return {name:p.name,checkedAt:new Date(now).toISOString(),metrics:parseHostMetrics(raw,p.ref),rates};
  }));
  const [org,readings]=await Promise.all([orgPromise,projects]);
  let plan:string|null=null;

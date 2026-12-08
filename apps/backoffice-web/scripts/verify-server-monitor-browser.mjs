@@ -43,7 +43,7 @@ try {
     await page.route("**/api/it-admin/v1/dashboard",r=>r.fulfill({json:{data:{checked_at:stamp,quota:{plan:"free"},databases:{business:source(106*mib),operational:source(30*mib,true)}}}}));
     await page.route("**/api/it-admin/v1/server-monitor/providers",r=>r.fulfill({json:{data:providers}}));
     await page.route("**/api/it-admin/v1/server-monitor/alerts",r=>r.fulfill({json:{data:registry}}));
-    await page.route("**/api/it-admin/v1/server-monitor/management",r=>r.fulfill({json:{data:{plan:"free",planCheckedAt:stamp,projects:[{name:"CpiPOS-001",checkedAt:stamp,metrics:{memoryPercent:42,rootFilesystemPercent:30,ioInProgress:2}}]}}}));
+    await page.route("**/api/it-admin/v1/server-monitor/management",r=>r.fulfill({json:{data:{plan:"free",planCheckedAt:stamp,projects:[{name:"CpiPOS-001",checkedAt:stamp,metrics:{memoryPercent:42,rootFilesystemPercent:30,ioInProgress:2},rates:{cpuNonIdlePercent:25,diskReadBytesPerSecond:3145728,diskWriteBytesPerSecond:1572864,sampleSeconds:60}}]}}}));
     await page.goto(origin);
     await page.getByText("21.2%",{exact:true}).waitFor();
     await page.locator("article").filter({has:page.getByRole("heading",{name:"CpiPOS-Communications",exact:true})}).locator("[data-level=unknown]:visible").first().waitFor();
@@ -56,6 +56,8 @@ try {
     await dialog.waitFor();
     await dialog.getByText("อันดับตารางที่ใช้พื้นที่สูงสุด").waitFor();
     await dialog.getByText("42.0%",{exact:true}).waitFor();
+    await dialog.getByText("25.0%",{exact:true}).waitFor();
+    await dialog.getByText("3.00",{exact:true}).waitFor();
     await dialog.getByRole("combobox").selectOption("7");
     assert.equal(await page.locator("dialog[open]").count(),1);
     const bounds=await dialog.boundingBox();
