@@ -50,3 +50,9 @@ export function parseProviderSummary(provider: typeof PROVIDERS[number], raw: un
   }
   return { name: provider.name, url: provider.url, checkedAt, level, description: str(status.description), notices };
 }
+
+export function isFreshReading(value: string | null | undefined, now = Date.now()): boolean {
+  if (!value) return false;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) && timestamp <= now + 30_000 && now - timestamp <= 180_000;
+}

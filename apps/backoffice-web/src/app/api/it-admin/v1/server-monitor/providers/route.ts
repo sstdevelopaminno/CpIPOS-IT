@@ -17,9 +17,9 @@ async function fetchProvider(provider: typeof PROVIDERS[number]): Promise<Provid
 }
 export async function GET() {
   try {
-    const context = await requireItSupport();
+    await requireItSupport();
     const { value } = await readThroughRuntimeCache({
-      key: `it-server-provider-status:${context.auth.userId}`, ttlMs: 60_000,
+      key: "it-server-provider-status:public-v1", ttlMs: 60_000,
       loader: () => Promise.all(PROVIDERS.map(fetchProvider))
     });
     const response = ok(value);

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ProviderStatusPanel } from "./server-monitor-console";
-import { capacityLevel } from "@/lib/server-monitor-model";
+import { capacityLevel, isFreshReading } from "@/lib/server-monitor-model";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Language } from "@/lib/i18n";
 import styles from "./it-admin-dashboard.module.css";
@@ -448,7 +448,7 @@ export function ItAdminDashboard({ language }: { language: Language }) {
       </header>
 
       {error ? <div className={styles.inlineWarning}>{error}</div> : null}
-      {[{name: text.businessDb, source: data.databases.business}, {name: text.operationalDb, source: data.databases.operational}].filter(({source}) => source.enabled && (!source.ready || !source.data || capacityLevel(source.data.usage_percent) !== "normal")).map(({name, source}) => <div key={name} className={styles.inlineWarning} role="alert">{name}: {source.ready && source.data ? `${source.data.usage_percent.toFixed(1)}%` : (language === "th" ? "ตรวจสอบข้อมูลไม่ได้" : "Data unavailable")} · <Link href="/it-admin/server-monitor">{language === "th" ? "ตรวจสอบความจุ" : "Inspect capacity"}</Link></div>)}
+      {[{name: text.businessDb, source: data.databases.business}, {name: text.operationalDb, source: data.databases.operational}].filter(({source}) => source.enabled && (!source.ready || !source.data || !isFreshReading(source.data.checked_at) || capacityLevel(source.data.usage_percent) !== "normal")).map(({name, source}) => <div key={name} className={styles.inlineWarning} role="alert">{name}: {source.ready && source.data && isFreshReading(source.data.checked_at) ? `${source.data.usage_percent.toFixed(1)}%` : (language === "th" ? "ตรวจสอบข้อมูลไม่ได้" : "Data unavailable")} · <Link href="/it-admin/server-monitor">{language === "th" ? "ตรวจสอบความจุ" : "Inspect capacity"}</Link></div>)}
 
       <ProviderStatusPanel language={language} compact />
       <section className={styles.metricGrid}>
