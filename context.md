@@ -266,3 +266,9 @@ This checkpoint supersedes the older PR #21 immediate-next-action note for the L
 - Vercel project `cp-ipos-it-web` now has server-only `LINE_SUPPORT_SESSION_SECRET` configured for Production and Preview.
 - Production redeployment is required so the merged LINE Support gateway loads the new secret at runtime.
 - No application behavior change is introduced by this checkpoint.
+
+
+## 2026-12-09 — Deployment architecture parity (PR #241 candidate)
+- Source configuration proposes disabling all automatic Git deployments, as in CpIPOS main; verify effective configuration on both projects before any merge.
+- IT Preview requests are routed to a distinct protected, SHA-pinned workflow with verify-only default. The server feature flag is off by default. No direct IT Production or IT merge from the Control Plane during recovery. See docs/it-vercel-controlled-preview.md for bootstrapping, review and isolation requirements.
+- Historical release checkpoints only apply to their exact HEAD. No production deployment, project/domain changes, database changes or release approval is authorized by this patch.

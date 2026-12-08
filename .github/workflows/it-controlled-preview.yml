@@ -1,0 +1,139 @@
+name: IT Controlled Preview
+run-name: IT Preview request ${{ inputs.request_id }} · PR #${{ inputs.pr_number }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      verify_only:
+        description: "Read-only project verification; never create deployment"
+        type: boolean
+        default: true
+        required: true
+      pr_number:
+        description: "Open same-repository pull request number"
+        type: string
+        required: true
+      candidate_sha:
+        description: "Full exact reviewed Git SHA"
+        type: string
+        required: true
+      candidate_ref:
+        description: "Non-main PR head branch"
+        type: string
+        required: true
+      request_id:
+        description: "Request correlation ID"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+
+concurrency:
+  group: it-controlled-preview
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    # Install on trusted main only; GitHub environment rules must enforce
+    # reviewers, prevent self-review and bypass, and protected-branch restriction.
+    environment: ${{ inputs.verify_only && 'it-vercel-readonly' || 'it-vercel-preview' }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TEAM_ID: team_ZKmv6uQSU9QUyP08mxAr2YDI
+      PROJECT_ID: prj_41vfoeFP7u1W1TJV0Gcg8nAJ8EYl
+      PROJECT_NAME: it-cuttingpointinnovation
+      PR_NUMBER: ${{ inputs.pr_number }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      CANDIDATE_REF: ${{ inputs.candidate_ref }}
+      REQUEST_ID: ${{ inputs.request_id }}
+      VERIFY_ONLY: ${{ inputs.verify_only }}
+      ISOLATION_SHA: ${{ vars.IT_PREVIEW_ISOLATION_SHA }}
+    steps:
+      - name: Validate immutable source and trusted workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == "sstdevelopaminno/CpIPOS-IT" ]]
+          [[ "$GITHUB_REF" == "refs/heads/main" ]]
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,8}$ ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CANDIDATE_REF" =~ ^(fix|it-support|feature|ops)/[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$ ]]
+          [[ "$CANDIDATE_REF" != *..* && "$CANDIDATE_REF" != *//* && "$CANDIDATE_REF" != */ ]]
+          [[ "$REQUEST_ID" =~ ^[A-Za-z0-9_-]{1,80}$ ]]
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          jq -e --arg sha "$CANDIDATE_SHA" --arg ref "$CANDIDATE_REF" \
+            '.state == "open" and .head.sha == $sha and .head.ref == $ref and .head.repo.id == 1327699843 and .base.repo.id == 1327699843 and .base.ref == "main"' <<< "$pr" >/dev/null
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$CANDIDATE_SHA" --jq .sha)" == "$CANDIDATE_SHA" ]]
+          if [[ "$VERIFY_ONLY" == "true" ]]; then
+            echo "Verify-only: source identity confirmed; no deployment permitted."
+            exit 0
+          fi
+          [[ "$VERIFY_ONLY" == "false" ]]
+          [[ "$ISOLATION_SHA" == "$CANDIDATE_SHA" ]] || { echo "::error::Exact-SHA isolation attestation missing."; exit 1; }
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .protected)" == "true" ]] || { echo "::error::main is not protected."; exit 1; }
+          # Enforce real environment protection, not just a variable claiming it.
+          rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/it-vercel-preview")
+          jq -e '.can_admins_bypass == false and .deployment_branch_policy.protected_branches == true and any(.protection_rules[]?; .type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length) > 0)' <<< "$rules" >/dev/null
+          author=$(jq -r .user.login <<< "$pr")
+          reviews=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" | jq -s 'add // []')
+          # Comments do not dismiss an earlier approval or outstanding change request.
+          jq -e --arg sha "$CANDIDATE_SHA" --arg author "$author" --arg actor "$GITHUB_ACTOR" '
+            [.[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
+            | sort_by(.id) | group_by(.user.login) | map(last)
+            | (all(.[]; .state != "CHANGES_REQUESTED")) and
+              any(.[]; .state == "APPROVED" and .commit_id == $sha and .user.type == "User" and .user.login != $author and .user.login != $actor and
+              (.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR"))' <<< "$reviews" >/dev/null
+          for wf in ci-it-admin-web.yml cpi-security-gate.yml ci-it-receipt-security-browser.yml; do
+            runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs" -f head_sha="$CANDIDATE_SHA" -f event=pull_request -f per_page=100)
+            jq -e --arg sha "$CANDIDATE_SHA" '[.workflow_runs[] | select(.head_sha == $sha)] | sort_by(.id) | last | .status == "completed" and .conclusion == "success"' <<< "$runs" >/dev/null
+          done
+          echo "Exact-HEAD Web CI, CPI Security Gate and receipt fixture, independent approval and protected environment verified."
+      - name: Verify-only project identity
+        if: ${{ inputs.verify_only == true }}
+        env:
+          TOKEN: ${{ secrets.IT_VERCEL_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$TOKEN" ]]
+          umask 077
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
+          http=$(curl --silent --show-error --max-time 25 --output "$response" --write-out '%{http_code}' --header "Authorization: Bearer $TOKEN" "https://api.vercel.com/v9/projects/$PROJECT_ID?teamId=$TEAM_ID")
+          [[ "$http" == "200" ]] || { echo "::error::Project API HTTP $http; no deployment attempted."; exit 1; }
+          jq -e --arg id "$PROJECT_ID" --arg name "$PROJECT_NAME" --arg team "$TEAM_ID" '.id == $id and .name == $name and .accountId == $team and .link.type == "github" and (.link.repoId | tostring) == "1327699843" and (.link.org | ascii_downcase) == "sstdevelopaminno" and (.link.repo | ascii_downcase) == "cpipos-it"' "$response" >/dev/null
+          echo "Verify-only PASS. No deployment requested."
+      - name: Request isolated exact-SHA Preview only
+        if: ${{ inputs.verify_only == false }}
+        env:
+          TOKEN: ${{ secrets.IT_VERCEL_PREVIEW_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERIFY_ONLY" == "false" && "$ISOLATION_SHA" == "$CANDIDATE_SHA" && -n "$TOKEN" ]]
+          umask 077
+          response=$(mktemp)
+          payload=$(mktemp)
+          trap 'rm -f "$response" "$payload"' EXIT
+          http=$(curl --silent --show-error --max-time 25 --output "$response" --write-out '%{http_code}' --header "Authorization: Bearer $TOKEN" "https://api.vercel.com/v9/projects/$PROJECT_ID?teamId=$TEAM_ID")
+          [[ "$http" == "200" ]] || { echo "::error::Project API HTTP $http; no deployment attempted."; exit 1; }
+          jq -e --arg id "$PROJECT_ID" --arg name "$PROJECT_NAME" --arg team "$TEAM_ID" '
+            .id == $id and .name == $name and .accountId == $team and .rootDirectory == "apps/backoffice-web" and .framework == "nextjs" and
+            .link.type == "github" and (.link.repoId | tostring) == "1327699843" and (.link.org | ascii_downcase) == "sstdevelopaminno" and (.link.repo | ascii_downcase) == "cpipos-it" and .link.productionBranch == "main" and
+            (.ssoProtection.deploymentType == "preview" or .ssoProtection.deploymentType == "all" or .ssoProtection.deploymentType == "prod_deployment_urls_and_all_previews" or .ssoProtection.deploymentType == "all_except_custom_domains")' "$response" >/dev/null
+          # Reject moved heads immediately before submitting the immutable SHA.
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)" == "$CANDIDATE_SHA" ]]
+          # Omit target: Vercel's REST create API uses Preview for non-production refs.
+          jq -n --arg name "$PROJECT_NAME" --arg project "$PROJECT_ID" --arg sha "$CANDIDATE_SHA" --arg ref "$CANDIDATE_REF" --arg request "$REQUEST_ID" \
+            '{name:$name,project:$project,gitSource:{type:"github",repoId:1327699843,sha:$sha,ref:$ref},meta:{cpiControlledPreviewRequest:$request}}' > "$payload"
+          http=$(curl --silent --show-error --max-time 45 --output "$response" --write-out '%{http_code}' --request POST --header "Authorization: Bearer $TOKEN" --header "Content-Type: application/json" --data-binary "@$payload" "https://api.vercel.com/v13/deployments?teamId=$TEAM_ID")
+          [[ "$http" == "200" || "$http" == "201" ]] || { echo "::error::Preview request HTTP $http; investigate before any retry."; exit 1; }
+          jq -e --arg project "$PROJECT_ID" --arg sha "$CANDIDATE_SHA" '
+            .projectId == $project and (.target == null or .target == "preview") and
+            ((.gitSource.sha // .meta.githubCommitSha) == $sha) and (.id | type == "string")' "$response" >/dev/null
+          jq -r '"Preview request accepted: " + .id + " (not READY/UAT evidence)"' "$response"

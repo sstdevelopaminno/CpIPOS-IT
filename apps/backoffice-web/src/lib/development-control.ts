@@ -2,7 +2,7 @@ import "server-only";
 
 import crypto from "node:crypto";
 import { ItAdminGuardError } from "@/lib/it-admin-guard";
-import { IT_VERCEL_TEAM_ID, isItRepository, resolveItProjectId, matchesProjectRepository, uniqueRepositoryProject } from "@/lib/vercel-project-binding";
+import { IT_VERCEL_TEAM_ID, IT_VERCEL_CANDIDATE_ID, IT_VERCEL_CANDIDATE_NAME, IT_GITHUB_REPO_ID, isItRepository, resolveItProjectId, matchesProjectRepository, uniqueRepositoryProject, validControlledPreviewSource, validDeploymentTarget } from "@/lib/vercel-project-binding";
 
 const DEFAULT_GITHUB_OWNER = "sstdevelopaminno";
 const MAX_EDITABLE_FILE_BYTES = 800_000;
@@ -182,7 +182,8 @@ export function getDevelopmentConnectionStatus() {
     vercel_team_configured: Boolean(vercelTeamId()),
     direct_main_write: false,
     polling_enabled: false,
-    isolated_workspace_configured: Boolean(githubToken())
+    isolated_workspace_configured: Boolean(githubToken()),
+    it_controlled_preview_configured: Boolean(githubToken()) && cleanEnv("CPIPOS_IT_CONTROLLED_PREVIEW_ENABLED") === "true"
   };
 }
 
@@ -441,6 +442,9 @@ export async function createDevelopmentPullRequest(input: {
 
 export async function mergeDevelopmentPullRequest(input: { repo: unknown; number: unknown }) {
   const repo = safeRepoName(input.repo);
+  if (isItRepository(repo)) {
+    throw new ItAdminGuardError("development_it_merge_hold", "IT merge requires independent GitHub review and release authorization", 409);
+  }
   const number = Number(input.number);
   if (!Number.isInteger(number) || number < 1) {
     throw new ItAdminGuardError("development_pr_number_invalid", "หมายเลข Pull Request ไม่ถูกต้อง", 422);
@@ -556,6 +560,53 @@ export async function listVercelDeployments(repoInput: unknown) {
   };
 }
 
+// A controlled IT preview is a request to a separate protected workflow.
+ // No Vercel deployment credential is used or returned by this application path.
+async function requestItControlledPreview(repo: string, ref: string) {
+  if (githubOwner().toLowerCase() !== DEFAULT_GITHUB_OWNER ||
+      cleanEnv("CPIPOS_IT_CONTROLLED_PREVIEW_ENABLED") !== "true") {
+    throw new ItAdminGuardError("development_it_preview_not_configured", "Controlled Preview requires the reviewed workflow and protected environment to be configured", 409);
+  }
+  if (!validControlledPreviewSource(ref, "0".repeat(40))) {
+    throw new ItAdminGuardError("development_it_preview_ref_blocked", "Controlled Preview requires a non-main pull request branch", 422);
+  }
+  const endpoint = "/repos/sstdevelopaminno/CpIPOS-IT";
+  const query = new URLSearchParams({ state: "open", head: `${DEFAULT_GITHUB_OWNER}:${ref}`, base: "main", per_page: "100" });
+  const pulls = await githubJson<Array<{
+    number?: number;
+    head?: { ref?: string; sha?: string; repo?: { id?: number } };
+    base?: { ref?: string; repo?: { id?: number } };
+  }>>(`${endpoint}/pulls?${query}`);
+  if (!Array.isArray(pulls) || pulls.length !== 1) {
+    throw new ItAdminGuardError("development_it_preview_pr_required", "Exactly one open same-repository PR targeting main is required", 409);
+  }
+  const pr = pulls[0];
+  const sha = pr.head?.sha ?? "";
+  const number = pr.number;
+  if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 ||
+      pr.head?.ref !== ref || pr.head.repo?.id !== IT_GITHUB_REPO_ID ||
+      pr.base?.ref !== "main" || pr.base.repo?.id !== IT_GITHUB_REPO_ID ||
+      !validControlledPreviewSource(ref, sha)) {
+    throw new ItAdminGuardError("development_it_preview_identity_mismatch", "Pull request identity or exact commit could not be verified", 409);
+  }
+  const requestId = crypto.randomUUID();
+  // Separate filename: never dispatch the legacy Production workflow.
+  await githubJson(`${endpoint}/actions/workflows/it-controlled-preview.yml/dispatches`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: "main", inputs: {
+      pr_number: String(number), candidate_sha: sha, candidate_ref: ref,
+      request_id: requestId, verify_only: "false"
+    } })
+  }, true);
+  return {
+    repo, ref, target: "preview" as const,
+    project: { id: IT_VERCEL_CANDIDATE_ID, name: IT_VERCEL_CANDIDATE_NAME, repo: "CpIPOS-IT", org: DEFAULT_GITHUB_OWNER, updated_at: null },
+    deployment_id: null, url: null, state: "AWAITING_WORKFLOW_GATES",
+    request_id: requestId, commit_sha: sha
+  };
+}
+
 export async function triggerVercelDeployment(input: {
   repo: unknown;
   ref: unknown;
@@ -563,11 +614,15 @@ export async function triggerVercelDeployment(input: {
 }) {
   const repo = safeRepoName(input.repo);
   const ref = safeRef(input.ref);
-  const target = input.target === "production" ? "production" : "preview";
-  // The IT repository is under a release hold. Use the reviewed, exact-SHA
-  // preview runbook; no application-level direct deployment while it is active.
+  if (!validDeploymentTarget(input.target)) {
+    throw new ItAdminGuardError("development_deploy_target_invalid", "Explicit preview or production target required", 422);
+  }
+  const target = input.target;
   if (isItRepository(repo)) {
-    throw new ItAdminGuardError("development_it_release_hold", "IT deployments require the controlled release runbook and independent approval", 409);
+    if (target === "production") {
+      throw new ItAdminGuardError("development_it_release_hold", "IT Production requires independent release authorization", 409);
+    }
+    return requestItControlledPreview(repo, ref);
   }
   if (target === "production") {
     const owner = githubOwner();
@@ -584,7 +639,7 @@ export async function triggerVercelDeployment(input: {
     }
   }
   const project = await findVercelProject(repo);
-  if (!project?.name) {
+  if (!project?.id || !project.name) {
     throw new ItAdminGuardError("development_vercel_project_not_found", "ไม่พบ Vercel Project ที่เชื่อมกับ Repository นี้", 404);
   }
   const teamId = vercelTeamId();
@@ -603,7 +658,7 @@ export async function triggerVercelDeployment(input: {
       method: "POST",
       body: JSON.stringify({
         name: project.name,
-        project: project.name,
+        project: project.id,
         ...(target === "production" ? { target: "production" } : {}),
         gitSource: { type: "github", org: owner, repo, ref }
       })
@@ -617,7 +672,9 @@ export async function triggerVercelDeployment(input: {
     project,
     deployment_id: payload.id ?? null,
     url: payload.url ? `https://${payload.url}` : null,
-    state: payload.readyState ?? payload.status ?? "QUEUED"
+    state: payload.readyState ?? payload.status ?? "QUEUED",
+    request_id: null,
+    commit_sha: null
   };
 }
 

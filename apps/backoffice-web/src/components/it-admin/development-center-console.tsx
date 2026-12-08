@@ -22,6 +22,7 @@ type Overview = {
     direct_main_write: boolean;
     polling_enabled: boolean;
     isolated_workspace_configured: boolean;
+    it_controlled_preview_configured?: boolean;
   };
   repositories: Repo[];
   github_rate_limit: { limit: number; remaining: number; used: number; reset_at: string | null } | null;
@@ -138,6 +139,7 @@ export function DevelopmentCenterConsole() {
   const [deploymentsOpen, setDeploymentsOpen] = useState(false);
 
   const currentRef = workingBranch || baseRef;
+  const isItRepo = repoName.toLowerCase() === "cpipos-it";
   const dirty = source !== savedSource;
   const visibleFiles = useMemo(() => {
     const filter = fileFilter.trim().toLowerCase();
@@ -380,6 +382,8 @@ export function DevelopmentCenterConsole() {
   async function deploy(target: "preview" | "production") {
     if (!repoName || !requirePin()) return;
     const ref = target === "production" ? baseRef : currentRef;
+    if (isItRepo && target === "production") return setError("IT Production ยังอยู่ใน Release Hold");
+    if (isItRepo && target === "preview" && currentRef === "main") return setError("เลือก Branch ของ Pull Request ก่อนขอ Controlled Preview");
     if (target === "production" && workingBranch) return setError("Merge เข้า Branch หลักก่อน Production Deploy");
     if (!window.confirm(`${target === "production" ? "Production" : "Preview"} Deploy จาก ${ref} ?`)) return;
 
@@ -395,7 +399,7 @@ export function DevelopmentCenterConsole() {
       );
       setPin("");
       if (data.result.url) setPreviewUrl(data.result.url);
-      setNotice(`${target === "production" ? "Production" : "Preview"} Deploy · ${data.result.state}`);
+      setNotice(data.result.state === "AWAITING_WORKFLOW_GATES" ? "ส่งคำขอ Controlled Preview แล้ว — ตรวจสถานะและอนุมัติใน GitHub Actions; ยังไม่ได้ Deploy" : `${target === "production" ? "Production" : "Preview"} Deploy · ${data.result.state}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "สั่ง Deploy ไม่สำเร็จ");
     } finally {
@@ -572,11 +576,15 @@ export function DevelopmentCenterConsole() {
                 {busy === "save" ? "Saving..." : "Save GitHub"}
               </ActionButton>
               <ActionButton onClick={() => void createPr()} disabled={!workingBranch || busy !== "" || !overview?.connections.github_write_configured}>Create PR</ActionButton>
-              <ActionButton onClick={() => void mergePr()} disabled={!pr?.number || busy !== ""}>{pr?.number ? `Merge #${pr.number}` : "Merge PR"}</ActionButton>
-              <ActionButton onClick={() => void deploy("preview")} disabled={busy !== "" || !overview?.connections.vercel_configured}>Preview</ActionButton>
-              <ActionButton onClick={() => void deploy("production")} disabled={busy !== "" || Boolean(workingBranch) || !overview?.connections.vercel_configured} danger>Production</ActionButton>
+              <ActionButton onClick={() => void mergePr()} disabled={isItRepo || !pr?.number || busy !== ""}>{pr?.number ? `Merge #${pr.number}` : "Merge PR"}</ActionButton>
+              <ActionButton onClick={() => void deploy("preview")} disabled={busy !== "" || (isItRepo ? !overview?.connections.it_controlled_preview_configured || currentRef === "main" : !overview?.connections.vercel_configured)}>{isItRepo ? "Request Preview" : "Preview"}</ActionButton>
+              <ActionButton onClick={() => void deploy("production")} disabled={isItRepo || busy !== "" || Boolean(workingBranch) || !overview?.connections.vercel_configured} danger>Production</ActionButton>
             </div>
 
+            {isItRepo ? <div className="border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              IT Preview ใช้ Workflow ที่มีการอนุมัติและตรวจ Exact-HEAD; Production / Merge ยังอยู่ใน Release Hold
+              {" · "}<a className="underline" href="https://github.com/sstdevelopaminno/CpIPOS-IT/actions/workflows/it-controlled-preview.yml" target="_blank" rel="noreferrer">GitHub Actions</a>
+            </div> : null}
             <textarea value={source} onChange={(event) => setSource(event.target.value)} spellCheck={false}
               aria-label="Source code editor"
               className="min-h-[610px] w-full resize-y bg-slate-950 p-4 font-mono text-[13px] leading-6 text-slate-100 outline-none"
