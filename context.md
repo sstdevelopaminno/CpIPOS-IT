@@ -1,18 +1,18 @@
 # CpIPOS IT Admin / IT Control Plane — Current Handoff Context
 
-Last updated: 2026-09-15 (ICT)
+Last updated: 2026-12-09 (ICT)
 
 ## Mandatory workflow
 
 Before answering or changing code:
 1. Read this `context.md` from `sstdevelopaminno/CpIPOS-IT` branch `main` first.
 2. Verify live GitHub state for CpIPOS-IT.
-3. Verify the existing Vercel project/deployment. Never create a replacement Vercel project.
+3. Verify the explicitly approved Vercel project/deployment. Distinguish connector authorization, GitHub deployment status and authenticated runtime evidence; do not create additional projects.
 4. Verify only the Supabase state needed for the task.
 5. Continue from **Immediate next action** below.
 6. Change only relevant files; no broad refactor.
 7. Run Typecheck → Lint → Test → Production Build.
-8. Require exact-head CI + Vercel Preview before merge.
+8. Require exact-head CI, CPI Security Gate, independent approval, active branch protection and authenticated isolated Preview/UAT before merge.
 9. After merge, verify Vercel Production on the exact merge commit.
 10. Keep this file current.
 
@@ -34,13 +34,16 @@ Vercel usage is cost-sensitive. Batch related UI/API work on one branch and move
 - Never reset FF0001, fabricate telemetry, or rewrite/delete customer order/payment/transaction history.
 - Never mix IT feature development into a POS Production release.
 
-## Existing Vercel project only
+## Vercel project identity and release hold — 2026-12-09
 
-- Project: `cp-ipos-it-web`
-- Historical project ID: `prj_9jNjDHyctinDjnvCZ2Ya1zBJs38h`
-- Team ID: `team_ZKmv6uQSU9QUyP08mxAr2YDI`
-- Direct Vercel connector visibility may return 403/404; GitHub `Vercel` exact-commit status remains the release gate.
-- Never create another Vercel project as a workaround.
+- Team ID: `team_ZKmv6uQSU9QUyP08mxAr2YDI`.
+- Canonical Production: `cp-ipos-it-web` / `prj_9jNjDHyctinDjnvCZ2Ya1zBJs38h`; company domain remains assigned here.
+- Owner-created candidate: `it-cuttingpointinnovation` / `prj_41vfoeFP7u1W1TJV0Gcg8nAJ8EYl`. Not authorized for company-domain cutover, Production data or release.
+- Both projects are linked to the same repository and report GitHub Vercel success on main commit `287dd7d`; this is not proof of authenticated runtime readiness. Direct ChatGPT Vercel Project API 404 and Deployment API 403 persisted on both; internal cause is unconfirmed and repository configuration cannot grant OAuth access.
+- Read-only IT Control Plane selection defaults to the canonical ID; `CPIPOS_IT_VERCEL_PROJECT_ID` may explicitly select the known candidate only after operator approval. Never fall back by project name or list order.
+- Feature-branch automatic Vercel deployment remains disabled; use the [controlled preview runbook](docs/it-vercel-controlled-preview.md). Manual IT deployment paths stay on hold pending verified gates.
+- PR #239 is frozen; this separate change does not alter its HEAD, CI or independent approval requirements. Do not merge either PR until its own applicable release gates are satisfied. Older context sections below are historical and do not authorize releases.
+- No new projects, domain changes, database changes, production deployments, or automatic migrations during recovery.
 
 ## Current Production before PR #21
 

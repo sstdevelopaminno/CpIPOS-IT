@@ -2,6 +2,7 @@ import "server-only";
 
 import crypto from "node:crypto";
 import { ItAdminGuardError } from "@/lib/it-admin-guard";
+import { IT_VERCEL_TEAM_ID, isItRepository, resolveItProjectId, matchesProjectRepository, uniqueRepositoryProject } from "@/lib/vercel-project-binding";
 
 const DEFAULT_GITHUB_OWNER = "sstdevelopaminno";
 const MAX_EDITABLE_FILE_BYTES = 800_000;
@@ -470,35 +471,62 @@ export async function mergeDevelopmentPullRequest(input: { repo: unknown; number
   return { repo, number, merged: true, commit_sha: payload.sha ?? null, base_ref: pr.base?.ref ?? "main" };
 }
 
-export async function listVercelProjects() {
-  if (!vercelToken()) return [];
-  const teamId = vercelTeamId();
-  const query = new URLSearchParams({ limit: "100" });
-  if (teamId) query.set("teamId", teamId);
-  const payload = await vercelJson<{ projects?: VercelProject[] }>(`/v9/projects?${query}`);
-  return (payload.projects ?? []).map((project) => ({
+function summarizeVercelProject(project: VercelProject) {
+  return {
     id: project.id ?? null,
     name: project.name ?? null,
     repo: project.link?.repo ?? null,
     org: project.link?.org ?? null,
     updated_at: project.updatedAt ? new Date(project.updatedAt).toISOString() : null
-  }));
+  };
+}
+
+export async function listVercelProjects() {
+  if (!vercelToken()) return [];
+  const teamId = vercelTeamId();
+  const query = new URLSearchParams({ limit: "100" });
+  if (teamId) query.set("teamId", teamId);
+  const projects: VercelProject[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < 20; page++) {
+    const payload = await vercelJson<{ projects?: VercelProject[]; pagination?: { next?: number | string | null } }>(`/v9/projects?${query}`);
+    if (!Array.isArray(payload.projects)) throw new ItAdminGuardError("development_vercel_response_invalid", "Vercel project list is invalid", 502);
+    projects.push(...payload.projects);
+    if (payload.pagination?.next == null) return projects.map(summarizeVercelProject);
+    const cursor = String(payload.pagination.next);
+    if (seen.has(cursor)) break;
+    seen.add(cursor);
+    query.set("from", cursor);
+  }
+  throw new ItAdminGuardError("development_vercel_pagination_incomplete", "Cannot verify all Vercel projects", 502);
 }
 
 async function findVercelProject(repo: string) {
-  const projects = await listVercelProjects();
-  const owner = githubOwner().toLowerCase();
-  return projects.find((project) =>
-    String(project.repo ?? "").toLowerCase() === repo.toLowerCase() &&
-    (!project.org || String(project.org).toLowerCase() === owner)
-  ) ?? projects.find((project) => String(project.name ?? "").toLowerCase() === repo.toLowerCase()) ?? null;
+  if (!vercelToken()) return null;
+  const owner = githubOwner();
+  if (isItRepository(repo)) {
+    const id = resolveItProjectId(cleanEnv("CPIPOS_IT_VERCEL_PROJECT_ID"));
+    const team = vercelTeamId() ?? IT_VERCEL_TEAM_ID;
+    if (!id || team !== IT_VERCEL_TEAM_ID || owner.toLowerCase() !== DEFAULT_GITHUB_OWNER) {
+      throw new ItAdminGuardError("development_it_project_binding_invalid", "IT project binding is not approved", 409);
+    }
+    const project = await vercelJson<VercelProject>(`/v9/projects/${encodeURIComponent(id)}?teamId=${encodeURIComponent(team)}`);
+    const summary = summarizeVercelProject(project);
+    if (summary.id !== id || project.link?.type !== "github" || !matchesProjectRepository(summary, owner, repo)) {
+      throw new ItAdminGuardError("development_it_project_identity_mismatch", "Vercel project identity does not match the approved IT repository", 409);
+    }
+    return summary;
+  }
+  const result = uniqueRepositoryProject(await listVercelProjects(), owner, repo);
+  if (result.ambiguous) throw new ItAdminGuardError("development_vercel_project_ambiguous", "Multiple Vercel projects match this repository; explicit binding required", 409);
+  return result.project;
 }
 
 export async function listVercelDeployments(repoInput: unknown) {
   const repo = safeRepoName(repoInput);
   const project = await findVercelProject(repo);
   if (!project?.id) return { project: null, deployments: [] };
-  const teamId = vercelTeamId();
+  const teamId = vercelTeamId() ?? (isItRepository(repo) ? IT_VERCEL_TEAM_ID : null);
   const query = new URLSearchParams({ projectId: project.id, limit: "12" });
   if (teamId) query.set("teamId", teamId);
   const payload = await vercelJson<{
@@ -536,6 +564,11 @@ export async function triggerVercelDeployment(input: {
   const repo = safeRepoName(input.repo);
   const ref = safeRef(input.ref);
   const target = input.target === "production" ? "production" : "preview";
+  // The IT repository is under a release hold. Use the reviewed, exact-SHA
+  // preview runbook; no application-level direct deployment while it is active.
+  if (isItRepository(repo)) {
+    throw new ItAdminGuardError("development_it_release_hold", "IT deployments require the controlled release runbook and independent approval", 409);
+  }
   if (target === "production") {
     const owner = githubOwner();
     const repository = await githubJson<GithubRepo>(

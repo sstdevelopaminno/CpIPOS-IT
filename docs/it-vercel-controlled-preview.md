@@ -1,0 +1,25 @@
+# IT Vercel recovery and controlled preview
+
+Status: release hold. This is an operator checklist, not deployment authorization.
+
+## Approved identities
+
+| Purpose | Project | Project ID |
+| --- | --- | --- |
+| Canonical Production (unchanged domain) | cp-ipos-it-web | prj_9jNjDHyctinDjnvCZ2Ya1zBJs38h |
+| Candidate only | it-cuttingpointinnovation | prj_41vfoeFP7u1W1TJV0Gcg8nAJ8EYl |
+
+Team: team_ZKmv6uQSU9QUyP08mxAr2YDI; repository: sstdevelopaminno/CpIPOS-IT; root: apps/backoffice-web. The existing vercel.json permits automatic Git deployment only on main. Both projects are linked to main; any future main update may trigger two builds. Do not merge during the release hold. Before an approved future release, explicitly review/resolve duplicate Git production routing with the owner without changing the live domain during recovery.
+
+## Evidence and preflight
+
+1. Distinguish ChatGPT MCP access (both IDs return 404/403), GitHub exact-SHA status (both success on 287dd7d), and actual authenticated UAT. A GitHub green status never proves OAuth recovery or runtime health. No API permission bypass.
+2. Keep PR #239 frozen. For a separate candidate use the exact PR head SHA and review the diff, exact-HEAD CI, CPI Security Gate and independent review; administrator must enforce required checks and reviews on main. The security workflow from PR #239 is not present on this base yet; reconcile it as part of reviewed integration before declaring the gate passed.
+3. The existing manual Production workflow is now GET-only in this proposed change. To use it after reviewed installation, first configure the `it-vercel-readonly` GitHub environment with independent required reviewers, no self-review/bypass and approved branch restrictions; if a genuinely read-only project-scoped token cannot be provisioned, do not dispatch. Set `IT_VERCEL_READ_TOKEN` privately at environment scope, never repository plaintext. The workflow verifies the exact SHA exists and the explicit Project ID/name/team/repository. It does not itself verify CI or authorize deployment.
+4. Review candidate settings in Dashboard: framework Next.js, root apps/backoffice-web, Node 24.x, project Git link, Preview Authentication, isolated staging-only environment variables and disabled production integrations/schedulers. No copying production credentials into candidate Preview, no production data mutation, no unapproved migrations. The new project has previously deployed main via Dashboard but runtime configuration is unverified.
+5. Only after explicit operator approval and independent review of the exact SHA, request a single manual **Preview** of the reviewed commit on the candidate via the Vercel Dashboard or an independently authenticated, authorized deployment channel. Confirm Preview target, commit SHA, Project ID and protection before executing. Do not use main or Production as a preview substitute. If the platform cannot guarantee the exact commit and Preview target, stop. Do not enable wildcard feature-branch auto-deploys. If no isolated credentials exist, use CI fixtures only; authenticated UAT remains pending.
+6. Record exact Deployment ID, SHA, target, READY, protection and authenticated role-denial/desktop/mobile evidence. Preserve failures as pending, not pass. Independent review and all existing PR #239 gates remain mandatory. Do not merge, promote, move domains, activate scheduler or run production migrations under this recovery approval.
+
+## Binding behavior
+
+The control plane reads the canonical project by exact ID by default; the known candidate can be selected explicitly via server-only CPIPOS_IT_VERCEL_PROJECT_ID after operator approval. No fallback if the pinned project is denied, absent or linked to a different repository. Other repositories require a unique owner/repository match across the visible list; ambiguity fails closed. IT direct deployment through the control plane is held until a separate reviewed release authorizes it. No configuration is applied to either existing Vercel project by this PR.
