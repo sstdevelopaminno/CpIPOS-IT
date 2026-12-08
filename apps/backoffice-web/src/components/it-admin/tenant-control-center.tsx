@@ -283,7 +283,7 @@ async function verifyTenantDeletionReceipt(tenantId: string, storeCode: string):
   try {
     // This is a read-only reconciliation, never a second deletion request.
     const response = await fetch(
-      `/api/it-admin/v1/tenants/${encodeURIComponent(tenantId)}/control?deletion_status=1&store_code=${encodeURIComponent(storeCode.trim())}`,
+      `/api/it-admin/v1/tenants/${encodeURIComponent(tenantId)}/deletion-receipt?store_code=${encodeURIComponent(storeCode.trim())}`,
       { method: "GET", credentials: "include", cache: "no-store" }
     );
     if (!response.ok) return false;

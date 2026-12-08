@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 
 const source = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
 const control = source("src/app/api/it-admin/v1/tenants/[tenantId]/control/route.ts");
+const receiptService = source("src/lib/services/it-admin/tenant-deletion-receipt-service.ts");
+const receiptRoute = source("src/app/api/it-admin/v1/tenants/[tenantId]/deletion-receipt/route.ts");
 const directoryApi = source("src/app/api/it-admin/v1/modules/[module]/route.ts");
 const tenantControl = source("src/components/it-admin/tenant-control-center.tsx");
 const tenantDirectory = source("src/components/it-admin/tenant-directory-console.tsx");
@@ -16,18 +18,25 @@ const verifierRemoval = source("../../supabase/migrations/20261106103529_remove_
 
 describe("permanent tenant deletion: trustworthy post-commit reconciliation", () => {
   it("does not infer success from a missing tenant or allow unverified recovery", () => {
-    expect(control).toContain('"tenant_permanently_deleted"');
-    expect(control).toContain('"tenants").select("id")');
-    expect(control).toContain('if (tenantResult.data || !auditResult.data) return null');
-    expect(control).toContain('metadata?.store_code ?? ""');
-    expect(control).toContain('metadata?.internal_code ?? ""');
-    expect(control).toContain('confirmationCode !== receiptCode && confirmationCode !== internalCode');
+    expect(receiptService).toContain('"tenant_permanently_deleted"');
+    expect(receiptService).toContain('"tenants").select("id")');
+    expect(receiptService).toContain('if (tenantResult.data || !auditResult.data) return null');
+    expect(receiptService).toContain('metadata?.store_code ?? ""');
+    expect(receiptService).toContain('metadata?.internal_code ?? ""');
+    expect(receiptService).toContain('confirmationCode !== receiptCode && confirmationCode !== internalCode');
     expect(control).toContain('String(body.admin_reason ?? "").trim().length < 8');
-    expect(control).toContain('assertItSupportAction(admin');
+    expect(receiptService).toContain('assertItSupportAction(admin');
+    const verifier = receiptService.slice(receiptService.indexOf("async function verifyCompletedDeletion("));
+    expect(verifier.indexOf("assertItSupportAction(admin")).toBeGreaterThan(0);
+    expect(verifier.indexOf("assertItSupportAction(admin")).toBeLessThan(verifier.indexOf("admin.supabase.from("));
+    expect(control).toContain("const receipt = await verifyCompletedDeletion(admin, tenantId, confirmationCode)");
     expect(control).toContain('error.code !== "tenant_not_found"');
     expect(control).toContain('const receipt = await verifyCompletedDeletion');
-    expect(control).toContain('"deletion_status"');
-    expect(control).toContain('storage_cleanup_pending');
+    expect(control).not.toContain('"deletion_status"');
+    expect(receiptRoute).toContain("const admin = await requireItSupport()");
+    expect(receiptRoute.indexOf("await requireItSupport()")).toBeLessThan(receiptRoute.indexOf("await verifyCompletedDeletion("));
+    expect(receiptRoute).toContain('"private, no-store"');
+    expect(receiptService).toContain('storage_cleanup_pending');
   });
 
   it("purges current non-cascade Native/Optical/financial rows and fails closed on future residuals", () => {
@@ -68,7 +77,7 @@ describe("permanent tenant deletion: trustworthy post-commit reconciliation", ()
 
   it("uses read-only confirmation when the deletion response or stale selected tenant is missing", () => {
     expect(tenantControl).toContain('async function verifyTenantDeletionReceipt(');
-    expect(tenantControl).toContain('deletion_status=1&store_code=');
+    expect(tenantControl).toContain('/deletion-receipt?store_code=');
     expect(tenantControl).toContain('method: "GET"');
     expect(tenantControl).toContain('if (payload.action === "delete_store")');
     expect(tenantControl).toContain('body?.data?.deleted === true && body.data.already_deleted === true');
