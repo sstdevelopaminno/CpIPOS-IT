@@ -1,107 +1,79 @@
-name: Deploy CpIPOS IT Web to Production
-
-# Manual recovery deployment via Vercel CLI.
-#
-# Normal Production releases are handled by the Vercel Git integration on main.
-# Keep this workflow manual-only to avoid a second deployment path and false
-# failure statuses when the optional repository secret VERCEL_TOKEN is absent.
-
+name: IT Vercel Project Identity Preflight
+# Replaces the former manual deployment workflow with read-only verification.
+# Never uses Vercel deployment credentials, checkout, build or deploy.
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Explicit IT project to inspect (read-only)"
+        type: choice
+        required: true
+        options:
+          - canonical
+          - candidate
+      candidate_sha:
+        description: "Exact reviewed 40-character Git commit SHA"
+        type: string
+        required: true
 
 permissions:
   contents: read
 
+concurrency:
+  group: it-vercel-readonly
+  cancel-in-progress: false
+
 jobs:
-  deploy-production:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
+  preflight:
+    if: github.ref == 'refs/heads/main' && github.repository == 'sstdevelopaminno/CpIPOS-IT'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: it-vercel-readonly
     env:
-      VERCEL_TEAM_ID: team_ZKmv6uQSU9QUyP08mxAr2YDI
-      VERCEL_PROJECT_NAME: cp-ipos-it-web
-      VERCEL_EXPECTED_PROJECT_ID: prj_9jNjDHyctinDjnvCZ2Ya1zBJs38h
-      VERCEL_CLI_VERSION: 59.19.1
-
+      TEAM_ID: team_ZKmv6uQSU9QUyP08mxAr2YDI
+      TARGET: ${{ inputs.target }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
     steps:
-      - name: Checkout latest main
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Enable Corepack and pnpm
-        run: |
-          corepack enable
-          corepack prepare pnpm@10.33.4 --activate
-
-      - name: Validate Vercel token
+      - name: Validate trusted workflow and exact source identity
         env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: |
-          if [ -z "${VERCEL_TOKEN:-}" ]; then
-            echo "::error::Missing repository secret VERCEL_TOKEN."
-            exit 1
-          fi
-
-      - name: Resolve and link Production project
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          project_json=$(curl --fail --silent --show-error \
-            -H "Authorization: Bearer $VERCEL_TOKEN" \
-            "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_NAME?teamId=$VERCEL_TEAM_ID")
-          project_id=$(printf '%s' "$project_json" | jq -r '.id // empty')
-          if [ "$project_id" != "$VERCEL_EXPECTED_PROJECT_ID" ]; then
-            echo "::error::Resolved Vercel project ID does not match expected IT Production project."
-            exit 1
-          fi
-          if [ -z "$project_id" ]; then
-            echo "::error::Could not resolve Vercel project id for $VERCEL_PROJECT_NAME."
-            exit 1
-          fi
-          mkdir -p apps/backoffice-web/.vercel
-          printf '{"orgId":"%s","projectId":"%s"}\n' "$VERCEL_TEAM_ID" "$project_id" > apps/backoffice-web/.vercel/project.json
-          echo "Resolved $VERCEL_PROJECT_NAME as $project_id"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Tests
-        run: pnpm --filter backoffice-web exec vitest run --passWithNoTests
-
-      - name: Pull Production environment
+          [[ "$GITHUB_REPOSITORY" == "sstdevelopaminno/CpIPOS-IT" ]]
+          [[ "$GITHUB_REF" == "refs/heads/main" ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(gh api --method GET "repos/$GITHUB_REPOSITORY/branches/main" --jq .protected)" == "true" ]] || { echo "::error::main must be protected"; exit 1; }
+          rules=$(gh api --method GET "repos/$GITHUB_REPOSITORY/environments/it-vercel-readonly")
+          jq -e '.can_admins_bypass == false and .deployment_branch_policy.protected_branches == true and any(.protection_rules[]?; .type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length) > 0)' <<< "$rules" >/dev/null
+          case "$TARGET" in
+            canonical) project_id=prj_9jNjDHyctinDjnvCZ2Ya1zBJs38h; project_name=cp-ipos-it-web ;;
+            candidate) project_id=prj_41vfoeFP7u1W1TJV0Gcg8nAJ8EYl; project_name=it-cuttingpointinnovation ;;
+            *) exit 1 ;;
+          esac
+          resolved=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$CANDIDATE_SHA" --jq .sha)
+          [[ "$resolved" == "$CANDIDATE_SHA" ]]
+          printf 'EXPECTED_PROJECT_ID=%s\nEXPECTED_PROJECT_NAME=%s\n' "$project_id" "$project_name" >> "$GITHUB_ENV"
+      - name: Verify Vercel identity (GET only)
         env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: >
-          npx --yes vercel@$VERCEL_CLI_VERSION pull
-          --yes --environment=production
-          --token="$VERCEL_TOKEN"
-          --scope="$VERCEL_TEAM_ID"
-          --cwd apps/backoffice-web
-
-      - name: Build Production
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: >
-          npx --yes vercel@$VERCEL_CLI_VERSION build
-          --prod
-          --token="$VERCEL_TOKEN"
-          --scope="$VERCEL_TEAM_ID"
-          --cwd apps/backoffice-web
-
-      - name: Deploy Production only
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: >
-          npx --yes vercel@$VERCEL_CLI_VERSION deploy
-          --prebuilt --prod
-          --token="$VERCEL_TOKEN"
-          --scope="$VERCEL_TEAM_ID"
-          --cwd apps/backoffice-web
+          VERCEL_READ_TOKEN: ${{ secrets.IT_VERCEL_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$VERCEL_READ_TOKEN" ]] || { echo "::error::Approved read-only credential missing"; exit 1; }
+          umask 077
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
+          http=$(curl --silent --show-error --max-time 30 --proto '=https' --request GET --output "$response" --write-out '%{http_code}' \
+            --header "Authorization: Bearer $VERCEL_READ_TOKEN" \
+            "https://api.vercel.com/v9/projects/$EXPECTED_PROJECT_ID?teamId=$TEAM_ID")
+          case "$http" in
+            200) ;;
+            401|403) echo "::error::Vercel read credential rejected or insufficiently scoped (HTTP $http)"; exit 1 ;;
+            404) echo "::error::Exact project not visible to this credential (HTTP 404); no evidence of deletion"; exit 1 ;;
+            *) echo "::error::Project GET failed (HTTP $http)"; exit 1 ;;
+          esac
+          jq -e --arg id "$EXPECTED_PROJECT_ID" --arg name "$EXPECTED_PROJECT_NAME" --arg team "$TEAM_ID" \
+            '.id == $id and .name == $name and .accountId == $team and .link.type == "github" and (.link.repoId | tostring) == "1327699843" and (.link.org | ascii_downcase) == "sstdevelopaminno" and (.link.repo | ascii_downcase) == "cpipos-it"' "$response" >/dev/null
+          echo "Read-only Project identity PASS for $EXPECTED_PROJECT_NAME at $CANDIDATE_SHA."
+          echo "Commit identity verified in GitHub, not a deployment or runtime acceptance."
