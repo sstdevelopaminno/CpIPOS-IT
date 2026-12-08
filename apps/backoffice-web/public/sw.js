@@ -1,4 +1,4 @@
-const CACHE_NAME = "cpipos-it-shell-v7";
+const CACHE_NAME = "cpipos-it-shell-v8";
 const OFFLINE_IT_URL = "/offline-it.html";
 const ASSETS_TO_CACHE = [
   OFFLINE_IT_URL,
@@ -9,6 +9,8 @@ const ASSETS_TO_CACHE = [
 ];
 
 self.addEventListener("message", (event) => {
+  if (event.origin !== self.location.origin || !event.source || event.source.type !== "window") return;
+  try { if (new URL(event.source.url).origin !== self.location.origin) return; } catch { return; }
   if (event.data?.type === "SKIP_WAITING") {
     self.skipWaiting();
   }
@@ -109,7 +111,11 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const target = new URL(event.notification.data?.url || "/", self.location.origin).href;
+  let target = self.location.origin + "/";
+  try {
+    const url = new URL(event.notification.data?.url || "/", self.location.origin);
+    if (url.origin === self.location.origin && !url.username && !url.password) target = url.href;
+  } catch { /* invalid navigation falls back to home */ }
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (clients) => {
       for (const client of clients) {

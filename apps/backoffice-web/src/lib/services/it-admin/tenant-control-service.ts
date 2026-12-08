@@ -242,8 +242,9 @@ function asRecord(value: unknown): JsonRecord {
   return value && typeof value === "object" && !Array.isArray(value) ? { ...(value as JsonRecord) } : {};
 }
 
-function requireAction(raw: unknown): TenantControlAction {
-  const action = cleanText(raw, 64) as TenantControlAction;
+export function requireAction(raw: unknown): TenantControlAction {
+  if (typeof raw !== "string") throw new ItAdminGuardError("invalid_tenant_action", "Unknown tenant control action.", 422);
+  const action = raw as TenantControlAction;
   const allowed: TenantControlAction[] = [
     "update_profile",
     "create_branch",
@@ -711,6 +712,12 @@ export async function loadTenantControlCenter(context: ItAdminContext, tenantId:
 
 export async function applyTenantControlAction(context: ItAdminContext, tenantId: string, input: TenantControlInput) {
   const action = requireAction(input.action);
+  if (context.profile.is_active !== true || context.profile.archived_at || !["it_admin", "it_support"].includes(String(context.profile.platform_role)) || !["it_admin", "it_support"].includes(String(context.auth.platformRole))) {
+    throw new ItAdminGuardError("forbidden", "Current IT privileges are required.", 403);
+  }
+  if (action === "delete_store" && (context.auth.platformRole !== "it_support" || context.profile.platform_role !== "it_support")) {
+    throw new ItAdminGuardError("tenant_delete_it_support_required", "Only IT Support may finalize a permanent deletion.", 403);
+  }
   const tenant = await loadTenant(context, tenantId);
   const now = new Date().toISOString();
 

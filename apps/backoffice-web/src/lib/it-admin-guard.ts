@@ -76,6 +76,7 @@ export async function requireItAdmin(): Promise<ItAdminContext> {
   }
   if (
     profileLookup.data?.is_active !== true ||
+    profileLookup.data.archived_at !== null ||
     (profileLookup.data.platform_role !== "it_admin" && profileLookup.data.platform_role !== "it_support")
   ) {
     throw new ItAdminGuardError("forbidden", "IT account is inactive or its privileges were revoked.", 403);

@@ -1,5 +1,7 @@
 function stripTrailingEscapedNewlines(value: string): string {
-  return value.replace(/(?:\\r\\n|\\n|\\r)+$/g, "");
+  let end = value.length;
+  while (end >= 2 && value[end - 2] === "\\" && (value[end - 1] === "n" || value[end - 1] === "r")) end -= 2;
+  return value.slice(0, end);
 }
 
 // These values are intentionally non-secret. Supabase project URLs and
