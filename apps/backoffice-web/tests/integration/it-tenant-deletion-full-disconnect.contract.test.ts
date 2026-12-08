@@ -41,7 +41,9 @@ describe("IT Support-controlled offboarding and complete tenant disconnect", () 
     expect(gate).toContain("review.mdm_release_completed_at is not null");
     expect(gate).toContain("tenant_delete_review_required");
     expect(gate).toContain("platform_role = 'it_support'");
-    expect(directControl).toContain("assertItSupportAction(admin");
+    expect(directControl).toContain("authorizeTenantAction(admin, body.action)");
+    expect(read("src/lib/services/it-admin/tenant-deletion-receipt-service.ts")).toContain("assertItSupportAction(admin");
+    expect(read("src/app/api/it-admin/v1/tenants/[tenantId]/deletion-receipt/route.ts")).toContain("await requireItSupport()");
   });
 
   it("IT UI sends all permanent-delete requests to the confirmation queue", () => {
