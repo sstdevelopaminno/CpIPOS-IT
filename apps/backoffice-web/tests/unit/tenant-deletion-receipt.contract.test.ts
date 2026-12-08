@@ -24,6 +24,10 @@ describe("permanent tenant deletion: trustworthy post-commit reconciliation", ()
     expect(control).toContain('confirmationCode !== receiptCode && confirmationCode !== internalCode');
     expect(control).toContain('String(body.admin_reason ?? "").trim().length < 8');
     expect(control).toContain('assertItSupportAction(admin');
+    const verifier = control.slice(control.indexOf("async function verifyCompletedDeletion("), control.indexOf("export async function GET("));
+    expect(verifier.indexOf("assertItSupportAction(admin")).toBeGreaterThan(0);
+    expect(verifier.indexOf("assertItSupportAction(admin")).toBeLessThan(verifier.indexOf("admin.supabase.from("));
+    expect(control).toContain("const receipt = await verifyCompletedDeletion(admin, tenantId, confirmationCode)");
     expect(control).toContain('error.code !== "tenant_not_found"');
     expect(control).toContain('const receipt = await verifyCompletedDeletion');
     expect(control).toContain('"deletion_status"');

@@ -64,7 +64,7 @@ export async function GET(_req: Request, context: { params: Promise<{ tenantId: 
     const { tenantId: rawTenantId } = await context.params;
     const tenantId = parseTenantParam(rawTenantId);
     if (new URL(_req.url).searchParams.get("deletion_status") === "1") {
-      assertItSupportAction(admin, "เฉพาะ IT Support เท่านั้นที่ตรวจสอบหลักฐานการลบถาวรได้");
+      // Receipt verification owns its mandatory Support authorization; this flag only selects the operation.
       const confirmationCode = String(new URL(_req.url).searchParams.get("store_code") ?? "").trim();
       const receipt = await verifyCompletedDeletion(admin, tenantId, confirmationCode);
       const response = ok(receipt ?? { deleted: false, already_deleted: false, storage_cleanup_pending: false });
