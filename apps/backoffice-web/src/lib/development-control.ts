@@ -2,6 +2,7 @@ import "server-only";
 
 import crypto from "node:crypto";
 import { ItAdminGuardError } from "@/lib/it-admin-guard";
+import { IT_VERCEL_TEAM_ID, IT_VERCEL_CANDIDATE_ID, IT_VERCEL_CANDIDATE_NAME, IT_GITHUB_REPO_ID, isItRepository, resolveItProjectId, matchesProjectRepository, uniqueRepositoryProject, validControlledPreviewSource, validDeploymentTarget } from "@/lib/vercel-project-binding";
 
 const DEFAULT_GITHUB_OWNER = "sstdevelopaminno";
 const MAX_EDITABLE_FILE_BYTES = 800_000;
@@ -181,7 +182,8 @@ export function getDevelopmentConnectionStatus() {
     vercel_team_configured: Boolean(vercelTeamId()),
     direct_main_write: false,
     polling_enabled: false,
-    isolated_workspace_configured: Boolean(githubToken())
+    isolated_workspace_configured: Boolean(githubToken()),
+    it_controlled_preview_configured: Boolean(githubToken()) && cleanEnv("CPIPOS_IT_CONTROLLED_PREVIEW_ENABLED") === "true"
   };
 }
 
@@ -440,6 +442,9 @@ export async function createDevelopmentPullRequest(input: {
 
 export async function mergeDevelopmentPullRequest(input: { repo: unknown; number: unknown }) {
   const repo = safeRepoName(input.repo);
+  if (isItRepository(repo)) {
+    throw new ItAdminGuardError("development_it_merge_hold", "IT merge requires independent GitHub review and release authorization", 409);
+  }
   const number = Number(input.number);
   if (!Number.isInteger(number) || number < 1) {
     throw new ItAdminGuardError("development_pr_number_invalid", "หมายเลข Pull Request ไม่ถูกต้อง", 422);
@@ -470,35 +475,62 @@ export async function mergeDevelopmentPullRequest(input: { repo: unknown; number
   return { repo, number, merged: true, commit_sha: payload.sha ?? null, base_ref: pr.base?.ref ?? "main" };
 }
 
-export async function listVercelProjects() {
-  if (!vercelToken()) return [];
-  const teamId = vercelTeamId();
-  const query = new URLSearchParams({ limit: "100" });
-  if (teamId) query.set("teamId", teamId);
-  const payload = await vercelJson<{ projects?: VercelProject[] }>(`/v9/projects?${query}`);
-  return (payload.projects ?? []).map((project) => ({
+function summarizeVercelProject(project: VercelProject) {
+  return {
     id: project.id ?? null,
     name: project.name ?? null,
     repo: project.link?.repo ?? null,
     org: project.link?.org ?? null,
     updated_at: project.updatedAt ? new Date(project.updatedAt).toISOString() : null
-  }));
+  };
+}
+
+export async function listVercelProjects() {
+  if (!vercelToken()) return [];
+  const teamId = vercelTeamId();
+  const query = new URLSearchParams({ limit: "100" });
+  if (teamId) query.set("teamId", teamId);
+  const projects: VercelProject[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < 20; page++) {
+    const payload = await vercelJson<{ projects?: VercelProject[]; pagination?: { next?: number | string | null } }>(`/v9/projects?${query}`);
+    if (!Array.isArray(payload.projects)) throw new ItAdminGuardError("development_vercel_response_invalid", "Vercel project list is invalid", 502);
+    projects.push(...payload.projects);
+    if (payload.pagination?.next == null) return projects.map(summarizeVercelProject);
+    const cursor = String(payload.pagination.next);
+    if (seen.has(cursor)) break;
+    seen.add(cursor);
+    query.set("from", cursor);
+  }
+  throw new ItAdminGuardError("development_vercel_pagination_incomplete", "Cannot verify all Vercel projects", 502);
 }
 
 async function findVercelProject(repo: string) {
-  const projects = await listVercelProjects();
-  const owner = githubOwner().toLowerCase();
-  return projects.find((project) =>
-    String(project.repo ?? "").toLowerCase() === repo.toLowerCase() &&
-    (!project.org || String(project.org).toLowerCase() === owner)
-  ) ?? projects.find((project) => String(project.name ?? "").toLowerCase() === repo.toLowerCase()) ?? null;
+  if (!vercelToken()) return null;
+  const owner = githubOwner();
+  if (isItRepository(repo)) {
+    const id = resolveItProjectId(cleanEnv("CPIPOS_IT_VERCEL_PROJECT_ID"));
+    const team = vercelTeamId() ?? IT_VERCEL_TEAM_ID;
+    if (!id || team !== IT_VERCEL_TEAM_ID || owner.toLowerCase() !== DEFAULT_GITHUB_OWNER) {
+      throw new ItAdminGuardError("development_it_project_binding_invalid", "IT project binding is not approved", 409);
+    }
+    const project = await vercelJson<VercelProject>(`/v9/projects/${encodeURIComponent(id)}?teamId=${encodeURIComponent(team)}`);
+    const summary = summarizeVercelProject(project);
+    if (summary.id !== id || project.link?.type !== "github" || !matchesProjectRepository(summary, owner, repo)) {
+      throw new ItAdminGuardError("development_it_project_identity_mismatch", "Vercel project identity does not match the approved IT repository", 409);
+    }
+    return summary;
+  }
+  const result = uniqueRepositoryProject(await listVercelProjects(), owner, repo);
+  if (result.ambiguous) throw new ItAdminGuardError("development_vercel_project_ambiguous", "Multiple Vercel projects match this repository; explicit binding required", 409);
+  return result.project;
 }
 
 export async function listVercelDeployments(repoInput: unknown) {
   const repo = safeRepoName(repoInput);
   const project = await findVercelProject(repo);
   if (!project?.id) return { project: null, deployments: [] };
-  const teamId = vercelTeamId();
+  const teamId = vercelTeamId() ?? (isItRepository(repo) ? IT_VERCEL_TEAM_ID : null);
   const query = new URLSearchParams({ projectId: project.id, limit: "12" });
   if (teamId) query.set("teamId", teamId);
   const payload = await vercelJson<{
@@ -528,6 +560,53 @@ export async function listVercelDeployments(repoInput: unknown) {
   };
 }
 
+// A controlled IT preview is a request to a separate protected workflow.
+ // No Vercel deployment credential is used or returned by this application path.
+async function requestItControlledPreview(repo: string, ref: string) {
+  if (githubOwner().toLowerCase() !== DEFAULT_GITHUB_OWNER ||
+      cleanEnv("CPIPOS_IT_CONTROLLED_PREVIEW_ENABLED") !== "true") {
+    throw new ItAdminGuardError("development_it_preview_not_configured", "Controlled Preview requires the reviewed workflow and protected environment to be configured", 409);
+  }
+  if (!validControlledPreviewSource(ref, "0".repeat(40))) {
+    throw new ItAdminGuardError("development_it_preview_ref_blocked", "Controlled Preview requires a non-main pull request branch", 422);
+  }
+  const endpoint = "/repos/sstdevelopaminno/CpIPOS-IT";
+  const query = new URLSearchParams({ state: "open", head: `${DEFAULT_GITHUB_OWNER}:${ref}`, base: "main", per_page: "100" });
+  const pulls = await githubJson<Array<{
+    number?: number;
+    head?: { ref?: string; sha?: string; repo?: { id?: number } };
+    base?: { ref?: string; repo?: { id?: number } };
+  }>>(`${endpoint}/pulls?${query}`);
+  if (!Array.isArray(pulls) || pulls.length !== 1) {
+    throw new ItAdminGuardError("development_it_preview_pr_required", "Exactly one open same-repository PR targeting main is required", 409);
+  }
+  const pr = pulls[0];
+  const sha = pr.head?.sha ?? "";
+  const number = pr.number;
+  if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 ||
+      pr.head?.ref !== ref || pr.head.repo?.id !== IT_GITHUB_REPO_ID ||
+      pr.base?.ref !== "main" || pr.base.repo?.id !== IT_GITHUB_REPO_ID ||
+      !validControlledPreviewSource(ref, sha)) {
+    throw new ItAdminGuardError("development_it_preview_identity_mismatch", "Pull request identity or exact commit could not be verified", 409);
+  }
+  const requestId = crypto.randomUUID();
+  // Separate filename: never dispatch the legacy Production workflow.
+  await githubJson(`${endpoint}/actions/workflows/it-controlled-preview.yml/dispatches`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: "main", inputs: {
+      pr_number: String(number), candidate_sha: sha, candidate_ref: ref,
+      request_id: requestId, verify_only: "false"
+    } })
+  }, true);
+  return {
+    repo, ref, target: "preview" as const,
+    project: { id: IT_VERCEL_CANDIDATE_ID, name: IT_VERCEL_CANDIDATE_NAME, repo: "CpIPOS-IT", org: DEFAULT_GITHUB_OWNER, updated_at: null },
+    deployment_id: null, url: null, state: "AWAITING_WORKFLOW_GATES",
+    request_id: requestId, commit_sha: sha
+  };
+}
+
 export async function triggerVercelDeployment(input: {
   repo: unknown;
   ref: unknown;
@@ -535,7 +614,16 @@ export async function triggerVercelDeployment(input: {
 }) {
   const repo = safeRepoName(input.repo);
   const ref = safeRef(input.ref);
-  const target = input.target === "production" ? "production" : "preview";
+  if (!validDeploymentTarget(input.target)) {
+    throw new ItAdminGuardError("development_deploy_target_invalid", "Explicit preview or production target required", 422);
+  }
+  const target = input.target;
+  if (isItRepository(repo)) {
+    if (target === "production") {
+      throw new ItAdminGuardError("development_it_release_hold", "IT Production requires independent release authorization", 409);
+    }
+    return requestItControlledPreview(repo, ref);
+  }
   if (target === "production") {
     const owner = githubOwner();
     const repository = await githubJson<GithubRepo>(
@@ -551,7 +639,7 @@ export async function triggerVercelDeployment(input: {
     }
   }
   const project = await findVercelProject(repo);
-  if (!project?.name) {
+  if (!project?.id || !project.name) {
     throw new ItAdminGuardError("development_vercel_project_not_found", "ไม่พบ Vercel Project ที่เชื่อมกับ Repository นี้", 404);
   }
   const teamId = vercelTeamId();
@@ -570,7 +658,7 @@ export async function triggerVercelDeployment(input: {
       method: "POST",
       body: JSON.stringify({
         name: project.name,
-        project: project.name,
+        project: project.id,
         ...(target === "production" ? { target: "production" } : {}),
         gitSource: { type: "github", org: owner, repo, ref }
       })
@@ -584,7 +672,9 @@ export async function triggerVercelDeployment(input: {
     project,
     deployment_id: payload.id ?? null,
     url: payload.url ? `https://${payload.url}` : null,
-    state: payload.readyState ?? payload.status ?? "QUEUED"
+    state: payload.readyState ?? payload.status ?? "QUEUED",
+    request_id: null,
+    commit_sha: null
   };
 }
 

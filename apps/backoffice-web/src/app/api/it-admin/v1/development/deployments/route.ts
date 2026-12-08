@@ -4,6 +4,8 @@ import { fail, ok } from "@/lib/http";
 import { guardItAdminError, ItAdminGuardError, requireItSupport } from "@/lib/it-admin-guard";
 import { requireItSupportPin } from "@/lib/it-support-pin";
 import { enforceRateLimit } from "@/lib/server/rate-limit";
+import { readBoundedJson } from "@/lib/server/limited-json";
+import { validDeploymentTarget } from "@/lib/vercel-project-binding";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -22,10 +24,11 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const context = await requireItSupport();
-    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
-    if (!body) return fail("development_body_invalid", "ข้อมูลคำสั่งไม่ถูกต้อง", 422);
+    const body = await readBoundedJson<Record<string, unknown> | null>(request, 4096);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return fail("development_body_invalid", "ข้อมูลคำสั่งไม่ถูกต้อง", 422);
+    if (!validDeploymentTarget(body.target)) return fail("development_deploy_target_invalid", "ระบุ Preview หรือ Production ให้ชัดเจน", 422);
 
-    const target = body.target === "production" ? "production" : "preview";
+    const target = body.target;
     await requireItSupportPin(context, body.pin, target === "production" ? "vercel_production_deploy" : "vercel_preview_deploy");
 
     const generalRate = await enforceRateLimit({
@@ -63,10 +66,10 @@ export async function POST(request: Request) {
       actorRole: context.auth.platformRole,
       action: target === "production" ? "development_vercel_production_deploy" : "development_vercel_preview_deploy",
       targetTable: "vercel_deployments",
-      targetId: result.deployment_id ?? undefined,
+      targetId: result.deployment_id ?? result.request_id ?? undefined,
       module: "development",
       entityType: "vercel_deployment",
-      entityId: result.deployment_id ?? result.repo,
+      entityId: result.deployment_id ?? result.request_id ?? result.repo,
       metadata: {
         repository: result.repo,
         ref: result.ref,
@@ -75,6 +78,8 @@ export async function POST(request: Request) {
         project_name: result.project.name,
         deployment_id: result.deployment_id,
         deployment_url: result.url,
+        request_id: result.request_id,
+        commit_sha: result.commit_sha,
         state: result.state
       },
       ipAddress: context.requestMeta.ipAddress ?? undefined,

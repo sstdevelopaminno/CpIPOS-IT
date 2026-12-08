@@ -16,7 +16,8 @@ describe("IT support stale conversation recovery", () => {
   });
 
   it("disables automatic Vercel Git deployments", () => {
-    expect(vercel.git?.deploymentEnabled?.["*"]).toBe(false);
-    expect(vercel.git?.deploymentEnabled?.main).toBe(true);
+    // CpIPOS parity: even main must not trigger an automatic deployment.
+    // The controlled workflow is the only proposed IT preview request path.
+    expect(vercel.git?.deploymentEnabled).toBe(false);
   });
 });

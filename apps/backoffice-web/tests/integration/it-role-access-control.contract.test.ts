@@ -72,7 +72,6 @@ describe("IT role access controls", () => {
   it("reserves destructive actions for IT Support", () => {
     for (const path of [
       "src/app/api/it-admin/v1/tenants/[tenantId]/route.ts",
-      "src/app/api/it-admin/v1/tenants/[tenantId]/control/route.ts",
       "src/app/api/it-admin/v1/tenants/[tenantId]/cashier-devices/route.ts",
       "src/app/api/it-admin/v1/tenant-deletion-cleanup/route.ts",
       "src/app/api/it-admin/v1/store-registrations/route.ts",
@@ -80,6 +79,19 @@ describe("IT role access controls", () => {
     ]) {
       expect(src(path)).toContain("assertItSupportAction");
     }
+
+    const control = src("src/app/api/it-admin/v1/tenants/[tenantId]/control/route.ts");
+    const policy = src("src/lib/tenant-control-policy.ts");
+    const receiptRoute = src("src/app/api/it-admin/v1/tenants/[tenantId]/deletion-receipt/route.ts");
+    const receiptService = src("src/lib/services/it-admin/tenant-deletion-receipt-service.ts");
+    expect(control).toContain("authorizeTenantAction(admin, body.action)");
+    expect(control.indexOf("authorizeTenantAction(admin, body.action)")).toBeLessThan(control.indexOf("await applyTenantControlAction("));
+    expect(policy).toContain('role==="it_support"&&current==="it_support"?["delete_store" as const]:[]');
+    expect(policy).toContain("if(!permitted.has(action))throw");
+    expect(receiptRoute).toContain("await requireItSupport()");
+    expect(receiptRoute.indexOf("await requireItSupport()")).toBeLessThan(receiptRoute.indexOf("await verifyCompletedDeletion("));
+    expect(receiptService).toContain("assertItSupportAction(admin");
+    expect(receiptService.indexOf("assertItSupportAction(admin")).toBeLessThan(receiptService.indexOf("admin.supabase.from("));
 
     for (const path of [
       "src/components/it-admin/store-registrations-console.tsx",
