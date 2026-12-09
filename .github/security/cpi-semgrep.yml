@@ -1,0 +1,44 @@
+# CPI-specific defense in depth. CodeQL provides broader SAST coverage.
+rules:
+  - id: cpi-dangerous-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Dynamic evaluation is forbidden in application code.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+  - id: cpi-insecure-tls
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Do not disable TLS peer verification.
+    pattern-either:
+      - pattern: "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'"
+      - pattern: |
+          { ..., rejectUnauthorized: false, ... }
+  - id: cpi-public-server-secret
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Privileged credentials must not use NEXT_PUBLIC environment variables.
+    pattern-regex: 'NEXT_PUBLIC_[A-Z0-9_]*(?:SERVICE_ROLE|SECRET_KEY|MANAGEMENT_READ_TOKEN|SCHEDULER_SECRET|ACCESS_TOKEN|PRIVATE_KEY)[A-Z0-9_]*'
+    paths:
+      exclude:
+        - "**/tests/**"
+        - "**/*.test.*"
+  - id: cpi-unsafe-shell-execution
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Shell execution with a constructed command requires explicit security review.
+    pattern-either:
+      - pattern: exec(`...${$X}...`, ...)
+      - pattern: execSync(`...${$X}...`, ...)
+    paths:
+      exclude:
+        - "**/tests/**"
+  - id: cpi-unsafe-html
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Review raw HTML assignment for XSS.
+    pattern: $EL.innerHTML = $VALUE
+    paths:
+      exclude:
+        - "**/tests/**"
