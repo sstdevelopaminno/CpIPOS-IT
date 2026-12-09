@@ -1,0 +1,32 @@
+name: IT independent Vercel preflight
+on:
+  pull_request:
+    paths:
+      - scripts/deployment/**
+      - .github/workflows/it-independent-vercel-preflight.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: node --test scripts/deployment/verify-it-vercel-target.test.mjs
+  verify-original-project:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'sstdevelopaminno/CpIPOS-IT'
+    needs: fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: it-vercel-preflight
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify original project and domain
+        env:
+          VERCEL_TOKEN: ${{ secrets.CPI_IT_VERCEL_PREFLIGHT_TOKEN }}
+        run: node scripts/deployment/verify-it-vercel-target.mjs
