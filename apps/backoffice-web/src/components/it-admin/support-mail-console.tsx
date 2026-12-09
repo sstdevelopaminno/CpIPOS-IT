@@ -120,8 +120,13 @@ function formatSyncTime(value: Date | null) {
 function senderLabel(raw: string) {
   const value = String(raw || "").trim();
   if (!value) return "ไม่ทราบผู้ส่ง";
-  const match = value.match(/^"?([^"<]+)"?\s*</);
-  const label = match?.[1]?.trim() || value.replace(/<[^>]+>/g, "").trim() || value;
+  // This label is rendered as React text, never as HTML. Parse the mailbox
+  // display-name separator without repeatedly filtering markup with a regex.
+  const start = value.indexOf("<");
+  const end = start >= 0 ? value.indexOf(">", start + 1) : -1;
+  let label = start > 0 && end > start ? value.slice(0, start).trim() : value;
+  if (label.startsWith('"') && label.endsWith('"')) label = label.slice(1, -1).trim();
+  if (!label) label = value;
   return label.length > 52 ? label.slice(0, 49) + "…" : label;
 }
 

@@ -1,4 +1,4 @@
-import { execSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 
 const WINDOWS_SYSTEM32 = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32`;
@@ -45,7 +45,7 @@ function readPort() {
 
 function listListeningPidsOnWindows(port) {
   try {
-    const output = execSync(`"${WINDOWS_NETSTAT}" -ano -p tcp`, { encoding: "utf8" });
+    const output = execFileSync(WINDOWS_NETSTAT, ["-ano", "-p", "tcp"], { encoding: "utf8" });
     const pids = new Set();
     for (const line of output.split(/\r?\n/)) {
       if (!line.includes("LISTENING")) continue;
@@ -62,7 +62,7 @@ function listListeningPidsOnWindows(port) {
 
 function listListeningPidsOnUnix(port) {
   try {
-    const output = execSync(`lsof -ti tcp:${port} -sTCP:LISTEN`, { encoding: "utf8" });
+    const output = execFileSync("lsof", ["-ti", `tcp:${port}`, "-sTCP:LISTEN"], { encoding: "utf8" });
     return output
       .split(/\r?\n/)
       .map((row) => Number(row.trim()))
@@ -73,9 +73,10 @@ function listListeningPidsOnUnix(port) {
 }
 
 function killPid(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
   try {
     if (process.platform === "win32") {
-      execSync(`"${WINDOWS_TASKKILL}" /T /F /PID ${pid}`, { stdio: "ignore" });
+      execFileSync(WINDOWS_TASKKILL, ["/T", "/F", "/PID", String(pid)], { stdio: "ignore" });
     } else {
       process.kill(pid, "SIGKILL");
     }
@@ -87,7 +88,7 @@ function killPid(pid) {
     } catch {
       try {
         if (process.platform === "win32") {
-          execSync(`powershell.exe -NoProfile -Command "Stop-Process -Id ${pid} -Force"`, { stdio: "ignore" });
+          execFileSync(`${WINDOWS_SYSTEM32}\\WindowsPowerShell\\v1.0\\powershell.exe`, ["-NoProfile", "-NonInteractive", "-Command", `Stop-Process -Id ${pid} -Force`], { stdio: "ignore" });
           return true;
         }
       } catch {
