@@ -20,7 +20,7 @@ async function readBounded(url:string,token:string):Promise<string|null>{
 export async function collectManagementReading(client:ReturnType<typeof getPrimarySupabaseServiceClient>):Promise<ManagementReading>{
  const token=process.env.CPI_MONITOR_MANAGEMENT_READ_TOKEN?.trim();
  // Scoped PAT only: never fall back to classic PAT or project service key.
- if(!token?.startsWith("sbp_fc")){baselines.clear();return {plan:null,planCheckedAt:null,projects:MONITOR_PROJECTS.map(p=>({name:p.name,checkedAt:null,metrics:null,rates:null}))};}
+ if(process.env.CPI_MONITOR_ADVANCED_ENABLED!=="true"||!token?.startsWith("sbp_fc")){baselines.clear();return {plan:null,planCheckedAt:null,projects:MONITOR_PROJECTS.map(p=>({name:p.name,checkedAt:null,metrics:null,rates:null}))};}
  const orgPromise=readBounded(BASE+"/organizations/"+MONITOR_ORG,token);
  const projects=Promise.all(MONITOR_PROJECTS.map(async p=>{
   const raw=await readBounded(BASE+"/projects/"+p.ref+"/analytics/endpoints/metrics",token);

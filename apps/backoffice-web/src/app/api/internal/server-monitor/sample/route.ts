@@ -5,7 +5,7 @@ export const dynamic="force-dynamic";
 export const runtime="nodejs";
 const reply=(status:number,state:string)=>Response.json({state},{status,headers:{"cache-control":"no-store"}});
 export async function POST(request:Request){
- if(process.env.CPI_MONITOR_SCHEDULER_ENABLED!=="true")return reply(404,"disabled");
+ if(process.env.CPI_MONITOR_ADVANCED_ENABLED!=="true"||process.env.CPI_MONITOR_SCHEDULER_ENABLED!=="true")return reply(404,"disabled");
  const stamp=verifySchedulerSignature(process.env.CPI_MONITOR_SCHEDULER_SECRET,request.headers.get("x-cpi-sample-time"),request.headers.get("x-cpi-signature"),Date.now());
  if(stamp===null)return reply(401,"unauthorized");
  if(!process.env.CPI_MONITOR_MANAGEMENT_READ_TOKEN?.trim().startsWith("sbp_fc"))return reply(503,"not_configured");

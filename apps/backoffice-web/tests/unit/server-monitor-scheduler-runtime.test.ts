@@ -13,6 +13,7 @@ function result(data:unknown,error:unknown=null){return {abortSignal:()=>Promise
 beforeEach(()=>{
  vi.resetAllMocks();
  vi.spyOn(Date,"now").mockReturnValue(now);
+ vi.stubEnv("CPI_MONITOR_ADVANCED_ENABLED","true");
  vi.stubEnv("CPI_MONITOR_SCHEDULER_ENABLED","true");
  vi.stubEnv("CPI_MONITOR_SCHEDULER_SECRET",key);
  vi.stubEnv("CPI_MONITOR_MANAGEMENT_READ_TOKEN","sbp_fc_fixture_only");
@@ -21,6 +22,10 @@ beforeEach(()=>{
 });
 afterEach(()=>{vi.unstubAllEnvs();vi.restoreAllMocks();});
 describe("signed scheduler route runtime",()=>{
+ it("keeps signed scheduler disabled when advanced monitoring is absent, even with valid credentials",async()=>{
+  for(const flag of [undefined,"false","TRUE","1"]){vi.stubEnv("CPI_MONITOR_ADVANCED_ENABLED",flag);expect((await POST(request())).status).toBe(404);}
+  expect(mocks.db).not.toHaveBeenCalled();expect(mocks.collect).not.toHaveBeenCalled();
+ });
  it("rejects disabled, invalid signature and missing scoped token before database access",async()=>{
   vi.stubEnv("CPI_MONITOR_SCHEDULER_ENABLED","false");expect((await POST(request())).status).toBe(404);
   vi.stubEnv("CPI_MONITOR_SCHEDULER_ENABLED","true");expect((await POST(request("0".repeat(64)))).status).toBe(401);
