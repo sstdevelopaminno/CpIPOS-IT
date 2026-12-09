@@ -12,10 +12,15 @@ function copyDeclarations(source: CSSStyleDeclaration, target: CSSStyleDeclarati
     target.setProperty(name,value);
   }
 }
-function safeImageSource(value:string):string|null {
+const BRAND_LOGO_PATH = "/brand/cpipos-logo.png";
+
+function safeImageSource(value: string, owner: Document): string | null {
   if (value.length>2_000_000) return null;
   if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(value)) return value;
-  if (value==="/brand/cpipos-logo.png") return value;
+  // Bluetooth reprints make the bundled logo URL absolute before enqueueing.
+  if (value === BRAND_LOGO_PATH || value === owner.location?.origin + BRAND_LOGO_PATH) {
+    return BRAND_LOGO_PATH;
+  }
   return null;
 }
 export function buildSafeReceipt(html:string, owner:Document=document) {
@@ -32,7 +37,7 @@ export function buildSafeReceipt(html:string, owner:Document=document) {
     if(!SAFE_TAGS.has(tag)){for(const child of Array.from(el.childNodes))copy(child,parent,depth+1);return;}
     const clean=owner.createElement(tag);
     if(tag==="img"){
-      const src=safeImageSource(el.getAttribute("src")??"");
+      const src=safeImageSource(el.getAttribute("src")??"", owner);
       if(!src)return;
       clean.setAttribute("src",src);
       clean.setAttribute("alt",(el.getAttribute("alt")??"").slice(0,256));
