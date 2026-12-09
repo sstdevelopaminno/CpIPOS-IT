@@ -1,0 +1,13 @@
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+describe("resource history render purity",()=>{
+  it("uses poll observation time and never draws historical points from render-time clocks",()=>{
+    const code=readFileSync(new URL("../../src/components/it-admin/server-monitor-console.tsx",import.meta.url),"utf8");
+    const resource=code.slice(code.indexOf("function ResourceDetail"),code.indexOf("function ProjectCard"));
+    expect(resource).not.toContain("Date.now()");
+    expect(resource).toContain("observedAt-days*86_400_000");
+    expect(resource).toContain("Date.parse(p.at)-cutoff");
+    expect(code).toContain("setObservedAt(Date.now())");
+    expect(code).toContain("d.resources?.cluster_bytes != null");
+  });
+});
