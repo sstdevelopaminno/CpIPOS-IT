@@ -12,7 +12,10 @@ describe("IT Vercel bootstrap read-only boundary", () => {
   it("uses only the approved protected manual read-only path", () => {
     expect(workflow).toContain("workflow_dispatch:");
     expect(workflow).toContain("refs/heads/main");
-    expect(workflow).toContain("contents: read");
+    expect(workflow).toContain("permissions:\n  contents: read\n  actions: read\n\nconcurrency:");
+    expect(workflow).not.toMatch(/^\s+[\w-]+:\s+write\s*$/m);
+    expect(workflow).toContain("Cannot verify environment policy with the workflow read token");
+    expect(workflow).toContain('if ! rules=$(gh api --method GET "repos/$GITHUB_REPOSITORY/environments/it-vercel-readonly"); then');
     expect(workflow).toContain("environment: it-vercel-readonly");
     expect(workflow).toContain("prevent_self_review == true");
     expect(workflow).toContain("can_admins_bypass == false");

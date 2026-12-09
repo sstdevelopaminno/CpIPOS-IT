@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: it-vercel-readonly
@@ -44,7 +45,10 @@ jobs:
           [[ "$GITHUB_REF" == "refs/heads/main" ]]
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$(gh api --method GET "repos/$GITHUB_REPOSITORY/branches/main" --jq .protected)" == "true" ]] || { echo "::error::main must be protected"; exit 1; }
-          rules=$(gh api --method GET "repos/$GITHUB_REPOSITORY/environments/it-vercel-readonly")
+          if ! rules=$(gh api --method GET "repos/$GITHUB_REPOSITORY/environments/it-vercel-readonly"); then
+            echo "::error::Cannot verify environment policy with the workflow read token; check Actions read access and environment availability. No Vercel request will be made."
+            exit 1
+          fi
           jq -e '.can_admins_bypass == false and .deployment_branch_policy.protected_branches == true and any(.protection_rules[]?; .type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length) > 0)' <<< "$rules" >/dev/null
           case "$TARGET" in
             canonical) project_id=prj_9jNjDHyctinDjnvCZ2Ya1zBJs38h; project_name=cp-ipos-it-web ;;
