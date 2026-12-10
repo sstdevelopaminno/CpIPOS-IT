@@ -37,4 +37,14 @@ describe("IT modal viewport and credential contracts", () => {
     expect(code).toContain("max-h-[calc(100dvh-2rem)]");
     expect(code).toContain("overflow-y-auto overscroll-contain");
   });
+
+  it("removes fixed tenant control height and bounds provisioning dialogs", () => {
+    const directory = source("tenant-directory-console.module.css");
+    const provisioning = source("store-provisioning-console.module.css");
+    expect(directory).not.toContain(".controlModal{min-height:620px}");
+    expect(directory).toContain(".controlModal{min-height:0}");
+    expect(directory).toContain("max-height:calc(100dvh - 44px)");
+    expect(directory).toContain("max-height:calc(100dvh - 20px)");
+    expect(provisioning).toMatch(/\.successDialog\s*\{[^}]*max-height: calc\(100dvh - 48px\);[^}]*overflow-y: auto;/);
+  });
 });
