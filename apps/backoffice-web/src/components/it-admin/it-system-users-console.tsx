@@ -79,6 +79,7 @@ export function ItSystemUsersConsole() {
   const [form, setForm] = useState<FormState | null>(null);
   const [editPassword, setEditPassword] = useState(false);
   const [editPin, setEditPin] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [temporaryPassword, setTemporaryPassword] = useState("");
@@ -222,7 +223,7 @@ export function ItSystemUsersConsole() {
         </div>
         <button
           type="button"
-          onClick={() => { setEditPassword(false); setEditPin(false); setForm({ ...emptyForm }); }}
+          onClick={() => { setEditPassword(false); setEditPin(false); setShowPassword(false); setError(""); setForm({ ...emptyForm }); }}
           className="rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow-sm"
         >
           เพิ่มผู้ใช้ IT
@@ -299,7 +300,7 @@ export function ItSystemUsersConsole() {
                   <td className="px-5 py-4 text-xs text-slate-500">{formatDate(user.updated_at)}</td>
                   <td className="px-5 py-4">
                     <div className="flex justify-end gap-2">
-                      <button type="button" onClick={() => { setEditPassword(false); setEditPin(false); setForm({
+                      <button type="button" onClick={() => { setEditPassword(false); setEditPin(false); setShowPassword(false); setError(""); setForm({
                         user_id: user.id,
                         full_name: user.full_name,
                         email: user.email,
@@ -331,7 +332,7 @@ export function ItSystemUsersConsole() {
         <div className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto overscroll-contain bg-slate-950/45 p-2 sm:p-4" onMouseDown={(event) => {
           if (event.currentTarget === event.target) setForm(null);
         }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="it-user-dialog-title" className="flex max-h-[calc(100dvh-1rem)] min-h-0 w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)]">
+          <section role="dialog" aria-modal="true" aria-labelledby="it-user-dialog-title" className="flex max-h-[calc(100dvh-1rem)] min-h-0 w-[min(100%,42rem)] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)]">
             <header className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-4 py-3 sm:px-5">
               <div>
                 <span className="text-[10px] font-black tracking-[0.12em] text-blue-600">{form.user_id ? "EDIT IT USER" : "CREATE IT USER"}</span>
@@ -391,13 +392,14 @@ export function ItSystemUsersConsole() {
                 <span className="text-xs text-slate-500">ระบบเก็บเป็น bcrypt hash เท่านั้น และจะไม่แสดง PIN กลับมาบนหน้าจอ</span>
               </div>
               <div className="grid gap-2 md:col-span-2">
-                <label className="flex items-center gap-2 text-sm font-bold text-slate-700"><input type="checkbox" checked={editPassword} onChange={(event) => { setEditPassword(event.target.checked); setForm({ ...form, password: "" }); }} /> {form.user_id ? "เปลี่ยนรหัสผ่าน" : "กำหนดรหัสผ่านเอง"}</label>
+                <label className="flex items-center gap-2 text-sm font-bold text-slate-700"><input type="checkbox" checked={editPassword} onChange={(event) => { setEditPassword(event.target.checked); setShowPassword(false); setForm({ ...form, password: "" }); }} /> {form.user_id ? "เปลี่ยนรหัสผ่าน" : "กำหนดรหัสผ่านเอง"}</label>
                 <span className="text-sm font-bold text-slate-700">รหัสผ่าน {form.user_id ? "ใหม่ (ว่างไว้ถ้าไม่เปลี่ยน)" : "(ว่างไว้ให้ระบบสร้างชั่วคราว)"}</span>
                 {editPassword ? <div className="flex flex-wrap gap-2">
-                  <input aria-label="รหัสผ่านใหม่" name="it-user-new-password" autoComplete="new-password" type="password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })}
+                  <input aria-label="รหัสผ่านใหม่" name="it-user-new-password" autoComplete="new-password" type={showPassword ? "text" : "password"} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })}
                     className="min-w-0 flex-1 rounded-xl border border-slate-300 px-3 py-2.5 text-sm" />
                   <button type="button" onClick={() => setForm({ ...form, password: generatePassword() })}
                     className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold">สร้างรหัส</button>
+                  <button type="button" onClick={() => setShowPassword((visible) => !visible)} aria-pressed={showPassword} className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold">{showPassword ? "ซ่อนรหัส" : "แสดงรหัส"}</button>
                 </div> : null}
               </div>
               <Field label="เหตุผล / หมายเหตุ" value={form.reason} onChange={(value) => setForm({ ...form, reason: value })} wide />
