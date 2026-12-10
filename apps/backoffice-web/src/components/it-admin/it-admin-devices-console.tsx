@@ -216,15 +216,15 @@ export function ItAdminDevicesConsole({language}:{language:Language}){
       </table></div>
     </section>
     {selected?<div className="fixed inset-0 z-[500] grid place-items-center bg-slate-950/55 p-4" onMouseDown={e=>{if(e.target===e.currentTarget)setSelected(null);}}>
-      <div className="w-full max-w-xl rounded-2xl bg-white p-5 shadow-2xl">
-        <div className="flex items-start justify-between"><div><h3 className="text-xl font-black">{selected.device}</h3><p className="text-xs text-slate-500">{selected.device_code}</p></div><button onClick={()=>setSelected(null)} className="h-9 w-9 rounded-full border">×</button></div>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+      <div role="dialog" aria-modal="true" aria-label={selected.device} className="flex max-h-[calc(100dvh-2rem)] min-h-0 w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white p-4 shadow-2xl sm:p-5">
+        <div className="flex shrink-0 items-start justify-between gap-2"><div><h3 className="text-xl font-black">{selected.device}</h3><p className="text-xs text-slate-500">{selected.device_code}</p></div><button onClick={()=>setSelected(null)} className="h-9 w-9 rounded-full border">×</button></div>
+        <div className="mt-4 grid min-h-0 gap-3 overflow-y-auto overscroll-contain sm:grid-cols-2">
           <label className="text-xs font-bold">{t.name}<input value={name} onChange={e=>setName(e.target.value)} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm"/></label>
           <label className="text-xs font-bold">{t.type}<select value={type} onChange={e=>setType(e.target.value)} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm"><option value="pos_terminal">POS Terminal</option><option value="mobile_scanner">Mobile Scanner</option><option value="kiosk">Kiosk</option></select></label>
           <label className="text-xs font-bold">{t.lock}<select value={lock} onChange={e=>setLock(e.target.value as "locked"|"unlocked")} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm"><option value="unlocked">{t.unlocked}</option><option value="locked">{t.lockOn}</option></select></label>
           <label className="text-xs font-bold">{t.ownership}<select value={ownership} onChange={e=>setOwnership(e.target.value as Ownership)} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm">{ownershipOptions.map(o=><option key={o.value} value={o.value}>{th?o.th:o.en}</option>)}</select></label>
         </div>
-        <div className="mt-5 flex flex-wrap gap-2">
+        <div className="mt-5 flex shrink-0 flex-wrap gap-2">
           <button disabled={busy} onClick={()=>void save()} className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-black text-white">{t.save}</button>
           {selected.mdm_status==="active"?<button disabled={busy} onClick={()=>void disconnect(selected)} className="rounded-xl border border-orange-300 px-4 py-2 text-sm font-black text-orange-700">{t.disconnect}</button>:
           <button disabled={busy} onClick={()=>void connect(selected)} className="rounded-xl border border-emerald-300 px-4 py-2 text-sm font-black text-emerald-700">{selected.enrollment_id?t.connect:t.pair}</button>}
