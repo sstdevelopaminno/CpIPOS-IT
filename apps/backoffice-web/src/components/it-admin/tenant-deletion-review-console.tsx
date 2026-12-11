@@ -135,7 +135,7 @@ type DestructiveAction = "delete" | "finalize";
 // permanent-deletion receipt before showing an error or allowing an operator retry.
 async function verifyDeletionReceipt(row: ReviewRow): Promise<boolean> {
   const response = await fetch(
-    `/api/it-admin/v1/tenants/${encodeURIComponent(row.tenant_id)}/control?deletion_status=1&store_code=${encodeURIComponent(row.store_code)}`,
+    `/api/it-admin/v1/tenants/${encodeURIComponent(row.tenant_id)}/deletion-receipt?store_code=${encodeURIComponent(row.store_code)}`,
     { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(12_000) }
   );
   if (!response.ok) return false;
