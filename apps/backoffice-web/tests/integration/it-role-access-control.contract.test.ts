@@ -72,7 +72,6 @@ describe("IT role access controls", () => {
   it("reserves destructive actions for IT Support", () => {
     for (const path of [
       "src/app/api/it-admin/v1/tenants/[tenantId]/route.ts",
-      "src/app/api/it-admin/v1/tenants/[tenantId]/control/route.ts",
       "src/app/api/it-admin/v1/tenants/[tenantId]/cashier-devices/route.ts",
       "src/app/api/it-admin/v1/tenant-deletion-cleanup/route.ts",
       "src/app/api/it-admin/v1/store-registrations/route.ts",
@@ -80,6 +79,15 @@ describe("IT role access controls", () => {
     ]) {
       expect(src(path)).toContain("assertItSupportAction");
     }
+
+    const control = src("src/app/api/it-admin/v1/tenants/[tenantId]/control/route.ts");
+    const policy = src("src/lib/tenant-control-policy.ts");
+    const receipt = src("src/app/api/it-admin/v1/tenants/[tenantId]/deletion-receipt/route.ts");
+    expect(control).toContain("authorizeTenantAction(admin, body.action)");
+    expect(control.indexOf("authorizeTenantAction(admin, body.action)")).toBeLessThan(control.indexOf("await applyTenantControlAction"));
+    expect(policy).toContain('role==="it_support"&&current==="it_support"');
+    expect(receipt).toContain("await requireItSupport()");
+    expect(receipt.indexOf("await requireItSupport()")).toBeLessThan(receipt.indexOf("await verifyCompletedDeletion"));
 
     for (const path of [
       "src/components/it-admin/store-registrations-console.tsx",
