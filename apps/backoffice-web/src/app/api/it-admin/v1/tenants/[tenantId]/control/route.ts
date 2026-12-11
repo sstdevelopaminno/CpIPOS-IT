@@ -1,6 +1,7 @@
 import { readBoundedJson } from "@/lib/server/limited-json";
 import { fail, ok } from "@/lib/http";
 import { assertItSupportAction, guardItAdminError, ItAdminGuardError, parseTenantParam, requireItAdmin } from "@/lib/it-admin-guard";
+import { authorizeTenantAction } from "@/lib/tenant-control-policy";
 import { enforceRateLimit } from "@/lib/server/rate-limit";
 import {
   applyTenantControlAction,
@@ -98,17 +99,15 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
     if (!rateLimit.ok) return fail("rate_limited", "Too many store control changes. Please wait and try again.", 429);
 
     const body = await readBoundedJson<TenantControlInput | null>(req, 32_768);
-    if (!body || typeof body !== "object") return fail("invalid_body", "Request body is required.", 422);
-    if (body.action === "delete_store") {
-      assertItSupportAction(admin, "IT Admin ไม่มีสิทธิ์ลบร้านถาวร; ใช้ IT Support สำหรับรายการนี้");
-    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) return fail("invalid_body", "Request body is required.", 422);
+    const action = authorizeTenantAction(admin, body.action);
 
     let data: Awaited<ReturnType<typeof applyTenantControlAction>> | DeleteReceipt;
     try {
-      data = await applyTenantControlAction(admin, tenantId, body);
+      data = await applyTenantControlAction(admin, tenantId, { ...body, action });
     } catch (error) {
       if (
-        body.action !== "delete_store" ||
+        action !== "delete_store" ||
         !(error instanceof ItAdminGuardError) ||
         error.code !== "tenant_not_found"
       ) throw error;
