@@ -88,3 +88,35 @@ DO $check$ BEGIN
  EXCEPTION WHEN unique_violation THEN NULL; END;
 END $check$;
 \echo CPI_IT_RECOVERY_EVIDENCE_BINDING_SYNTHETIC_PASS
+
+-- Freshness and scope failures: owner-created synthetic attestations only.
+RESET ROLE;
+INSERT INTO cpi_it_recovery.user_intents(intent_id,target_user_id,actor_user_id,operation,credential_change_requested,created_at)
+VALUES
+ ('00000000-0000-4000-8000-000000000051','00000000-0000-4000-8000-000000000061','00000000-0000-4000-8000-000000000071','patch',false,clock_timestamp()-interval '5 minutes'),
+ ('00000000-0000-4000-8000-000000000052','00000000-0000-4000-8000-000000000062','00000000-0000-4000-8000-000000000071','patch',false,clock_timestamp()),
+ ('00000000-0000-4000-8000-000000000053','00000000-0000-4000-8000-000000000063','00000000-0000-4000-8000-000000000071','patch',false,clock_timestamp()),
+ ('00000000-0000-4000-8000-000000000054','00000000-0000-4000-8000-000000000064','00000000-0000-4000-8000-000000000071','patch',true,clock_timestamp());
+INSERT INTO cpi_it_recovery.metadata_evidence(evidence_id,intent_id,recorded_at)
+VALUES
+ ('00000000-0000-4000-8000-000000000081','00000000-0000-4000-8000-000000000051',clock_timestamp()-interval '2 minutes'),
+ ('00000000-0000-4000-8000-000000000082','00000000-0000-4000-8000-000000000052',clock_timestamp()+interval '5 minutes'),
+ ('00000000-0000-4000-8000-000000000083','00000000-0000-4000-8000-000000000053',clock_timestamp()-interval '1 second'),
+ ('00000000-0000-4000-8000-000000000084','00000000-0000-4000-8000-000000000054',clock_timestamp());
+SET ROLE service_role;
+DO $fresh$ DECLARE candidate uuid;
+BEGIN
+ FOREACH candidate IN ARRAY ARRAY['00000000-0000-4000-8000-000000000051'::uuid,'00000000-0000-4000-8000-000000000052'::uuid,'00000000-0000-4000-8000-000000000053'::uuid,'00000000-0000-4000-8000-000000000054'::uuid]
+ LOOP
+  IF public.it_close_metadata_recovery_candidate(candidate,'00000000-0000-4000-8000-000000000071') IS NOT NULL THEN RAISE EXCEPTION 'invalid evidence closed intent'; END IF;
+  BEGIN
+   UPDATE cpi_it_recovery.user_intents SET state='verified',closed_at=clock_timestamp() WHERE intent_id=candidate;
+   RAISE EXCEPTION 'direct closure bypassed evidence fence';
+  EXCEPTION WHEN raise_exception THEN
+   IF SQLERRM <> 'invalid recovery transition' THEN RAISE; END IF;
+  END;
+ END LOOP;
+ IF has_table_privilege('service_role','cpi_it_recovery.metadata_evidence','UPDATE') OR has_table_privilege('service_role','cpi_it_recovery.metadata_evidence','DELETE') THEN RAISE EXCEPTION 'evidence mutation privilege'; END IF;
+END $fresh$;
+RESET ROLE;
+\echo CPI_IT_RECOVERY_EVIDENCE_FRESHNESS_SYNTHETIC_PASS
