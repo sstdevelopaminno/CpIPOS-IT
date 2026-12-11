@@ -161,3 +161,26 @@ DO $roles$ BEGIN
 END $roles$;
 RESET ROLE;
 \echo CPI_IT_RECOVERY_VERIFIER_ROLE_SYNTHETIC_PASS
+
+-- Atomic reservation rollback and strict closure boundary.
+SET ROLE service_role;
+SELECT public.it_reserve_metadata_recovery_candidate('00000000-0000-4000-8000-000000000101','00000000-0000-4000-8000-000000000102','00000000-0000-4000-8000-000000000103','patch','it_support','fixture@example.invalid','Fixture User',true,false);
+DO $atomic$ BEGIN
+ BEGIN
+ PERFORM public.it_reserve_metadata_recovery_candidate('00000000-0000-4000-8000-000000000104','00000000-0000-4000-8000-000000000105','00000000-0000-4000-8000-000000000103','patch','tenant_user','fixture@example.invalid','Fixture User',true,false);
+ RAISE EXCEPTION 'invalid role accepted';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ IF EXISTS(SELECT 1 FROM cpi_it_recovery.user_intents WHERE intent_id='00000000-0000-4000-8000-000000000104') THEN RAISE EXCEPTION 'partial reservation persisted'; END IF;
+ IF public.it_close_bound_metadata_recovery_candidate('00000000-0000-4000-8000-000000000101','00000000-0000-4000-8000-000000000103') IS NOT NULL THEN RAISE EXCEPTION 'closure without evidence'; END IF;
+END $atomic$;
+RESET ROLE;
+SET ROLE cpi_recovery_verifier;
+INSERT INTO cpi_it_recovery.metadata_evidence(evidence_id,intent_id) VALUES ('00000000-0000-4000-8000-000000000106','00000000-0000-4000-8000-000000000101');
+RESET ROLE;
+SET ROLE service_role;
+DO $atomic$ BEGIN
+ IF public.it_close_bound_metadata_recovery_candidate('00000000-0000-4000-8000-000000000101','00000000-0000-4000-8000-000000000107') IS NOT NULL THEN RAISE EXCEPTION 'wrong actor closed'; END IF;
+ IF public.it_close_bound_metadata_recovery_candidate('00000000-0000-4000-8000-000000000101','00000000-0000-4000-8000-000000000103') IS NULL THEN RAISE EXCEPTION 'bound closure failed'; END IF;
+END $atomic$;
+RESET ROLE;
+\echo CPI_IT_RECOVERY_ATOMIC_EXPECTED_STATE_SYNTHETIC_PASS

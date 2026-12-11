@@ -114,4 +114,42 @@ CREATE POLICY verifier_evidence_insert ON cpi_it_recovery.metadata_evidence FOR 
 );
 -- An owner seeds immutable expected metadata in this fixture only.
 -- A production reservation must atomically persist the authorized expected state.
+
+-- Candidate only: explicit, non-login owner for narrowly scoped reservation.
+CREATE ROLE cpi_recovery_reserver NOLOGIN NOINHERIT NOBYPASSRLS;
+GRANT USAGE ON SCHEMA cpi_it_recovery TO cpi_recovery_reserver;
+GRANT INSERT ON cpi_it_recovery.user_intents,cpi_it_recovery.expected_metadata TO cpi_recovery_reserver;
+CREATE POLICY reserver_intent_insert ON cpi_it_recovery.user_intents FOR INSERT TO cpi_recovery_reserver WITH CHECK (state='pending' AND closed_at IS NULL);
+CREATE POLICY reserver_expected_insert ON cpi_it_recovery.expected_metadata FOR INSERT TO cpi_recovery_reserver WITH CHECK (true);
+CREATE FUNCTION public.it_reserve_metadata_recovery_candidate(p_intent_id uuid,p_target_user_id uuid,p_actor_user_id uuid,p_operation text,p_role text,p_email text,p_full_name text,p_active boolean,p_archived boolean)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $reserve$
+BEGIN
+ IF p_target_user_id=p_actor_user_id AND (NOT p_active OR p_archived) THEN RAISE EXCEPTION 'invalid self operation'; END IF;
+ IF (p_operation='archive') IS DISTINCT FROM p_archived THEN RAISE EXCEPTION 'invalid operation state'; END IF;
+ INSERT INTO cpi_it_recovery.user_intents(intent_id,target_user_id,actor_user_id,operation,credential_change_requested)
+ VALUES(p_intent_id,p_target_user_id,p_actor_user_id,p_operation,false);
+ INSERT INTO cpi_it_recovery.expected_metadata(intent_id,expected_role,expected_email,expected_full_name,expected_active,expected_archived)
+ VALUES(p_intent_id,p_role,p_email,p_full_name,p_active,p_archived);
+ RETURN p_intent_id;
+END $reserve$;
+ALTER FUNCTION public.it_reserve_metadata_recovery_candidate(uuid,uuid,uuid,text,text,text,text,boolean,boolean) OWNER TO cpi_recovery_reserver;
+REVOKE ALL ON FUNCTION public.it_reserve_metadata_recovery_candidate(uuid,uuid,uuid,text,text,text,text,boolean,boolean) FROM PUBLIC, anon, authenticated, service_role, cpi_recovery_verifier;
+GRANT EXECUTE ON FUNCTION public.it_reserve_metadata_recovery_candidate(uuid,uuid,uuid,text,text,text,text,boolean,boolean) TO service_role;
+-- The strict closure checks expected-state presence. The legacy fixture RPC is
+-- retained only for regression compatibility; it must not be deployed.
+CREATE FUNCTION public.it_close_bound_metadata_recovery_candidate(p_intent_id uuid,p_actor_user_id uuid)
+RETURNS uuid LANGUAGE sql SECURITY INVOKER SET search_path=pg_catalog AS $bound$
+ UPDATE cpi_it_recovery.user_intents i SET state='verified',closed_at=clock_timestamp()
+ WHERE i.intent_id=p_intent_id AND i.actor_user_id=p_actor_user_id AND i.state='pending'
+ AND NOT i.credential_change_requested
+ AND EXISTS (SELECT 1 FROM cpi_it_recovery.expected_metadata m WHERE m.intent_id=i.intent_id)
+ AND EXISTS (SELECT 1 FROM cpi_it_recovery.metadata_evidence e WHERE e.intent_id=i.intent_id
+ AND e.recorded_at>=i.created_at AND e.recorded_at<=clock_timestamp()
+ AND e.recorded_at>clock_timestamp()-interval '60 seconds')
+ RETURNING i.intent_id;
+$bound$;
+GRANT SELECT ON cpi_it_recovery.expected_metadata TO service_role;
+CREATE POLICY writer_expected_read ON cpi_it_recovery.expected_metadata FOR SELECT TO service_role USING (true);
+REVOKE ALL ON FUNCTION public.it_close_bound_metadata_recovery_candidate(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role,cpi_recovery_verifier;
+GRANT EXECUTE ON FUNCTION public.it_close_bound_metadata_recovery_candidate(uuid,uuid) TO service_role;
 COMMIT;

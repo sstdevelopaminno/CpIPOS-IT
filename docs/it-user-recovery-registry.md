@@ -11,3 +11,6 @@ A private evidence table links a unique evidence UUID to one intent; service_rol
 
 ## Independent verifier authority fixture
 A NOLOGIN NOBYPASSRLS verifier role can read immutable owner-seeded expected metadata and insert only evidence IDs and intent IDs for eligible pending noncredential intents. Database-generated evidence timestamps cannot be supplied by the verifier. The service role cannot modify expected metadata or manufacture evidence. Existing owner-seeded legacy fixture evidence and closure remain for compatibility; full closure-side expected-state enforcement, atomic authorized reservation, separate deployed identity and authoritative source attestation are still required. No production migration or runtime caller is introduced.
+
+## Consolidated reservation candidate
+Atomic intent and expected-state creation via narrowly scoped NOLOGIN definer; strict closure requires expected-state presence and fresh evidence. Synthetic only. The service role remains trusted for supplying actor and expected state; production authorization, all writer fencing, real independent attestation, credential manual resolution and removal of legacy fixture-only closure paths remain required. Do not apply this SQL to production.
