@@ -23,6 +23,7 @@ async function verifyCompletedDeletion(
   tenantId: string,
   confirmationCode: string
 ): Promise<DeleteReceipt | null> {
+  assertItSupportAction(admin);
   if (!/^[0-9a-z-]{4,80}$/i.test(confirmationCode)) return null;
   const [tenantResult, auditResult] = await Promise.all([
     admin.supabase.from("tenants").select("id").eq("id", tenantId).maybeSingle<{ id: string }>(),
@@ -62,7 +63,10 @@ export async function GET(_req: Request, context: { params: Promise<{ tenantId: 
     const admin = await requireItAdmin();
     const { tenantId: rawTenantId } = await context.params;
     const tenantId = parseTenantParam(rawTenantId);
-    if (new URL(_req.url).searchParams.get("deletion_status") === "1") {
+    const canReadDeletionReceipt = admin.auth.platformRole === "it_support" && admin.profile.platform_role === "it_support";
+    const receiptRequested = new URL(_req.url).searchParams.get("deletion_status") === "1";
+    if (receiptRequested && !canReadDeletionReceipt) return fail("it_support_required", "เฉพาะ IT Support เท่านั้นที่ตรวจสอบหลักฐานการลบถาวรได้", 403);
+    if (canReadDeletionReceipt && receiptRequested) {
       assertItSupportAction(admin, "เฉพาะ IT Support เท่านั้นที่ตรวจสอบหลักฐานการลบถาวรได้");
       const confirmationCode = String(new URL(_req.url).searchParams.get("store_code") ?? "").trim();
       const receipt = await verifyCompletedDeletion(admin, tenantId, confirmationCode);
