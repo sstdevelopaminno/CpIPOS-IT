@@ -14,6 +14,17 @@ CREATE TABLE cpi_it_recovery.user_intents (
   credential_change_requested boolean NOT NULL DEFAULT true,
   CHECK ((state = 'verified') = (closed_at IS NOT NULL))
 );
+CREATE TABLE cpi_it_recovery.metadata_evidence (
+  evidence_id uuid PRIMARY KEY,
+  intent_id uuid NOT NULL UNIQUE REFERENCES cpi_it_recovery.user_intents(intent_id),
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+ALTER TABLE cpi_it_recovery.metadata_evidence ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON cpi_it_recovery.metadata_evidence FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON cpi_it_recovery.metadata_evidence TO service_role;
+CREATE POLICY evidence_read ON cpi_it_recovery.metadata_evidence FOR SELECT TO service_role USING (true);
+-- Fixture attestation only: trusted owner simulates a future independent verifier.
+-- No service-role evidence insertion, and no real Auth attestation claimed.
 CREATE UNIQUE INDEX user_intents_one_unresolved
   ON cpi_it_recovery.user_intents(target_user_id)
   WHERE state IN ('pending','manual_review');
@@ -37,7 +48,11 @@ BEGIN
        NEW.actor_user_id IS DISTINCT FROM OLD.actor_user_id OR NEW.operation IS DISTINCT FROM OLD.operation OR
        NEW.created_at IS DISTINCT FROM OLD.created_at OR
        NEW.credential_change_requested IS DISTINCT FROM OLD.credential_change_requested OR
-       (NEW.state = 'verified' AND OLD.credential_change_requested) THEN
+       (NEW.state = 'verified' AND (OLD.credential_change_requested OR NOT EXISTS (
+         SELECT 1 FROM cpi_it_recovery.metadata_evidence e WHERE e.intent_id=OLD.intent_id
+           AND e.recorded_at >= OLD.created_at AND e.recorded_at <= clock_timestamp()
+           AND e.recorded_at > clock_timestamp() - interval '60 seconds'
+       ))) THEN
       RAISE EXCEPTION 'invalid recovery transition';
     END IF;
   END IF;
@@ -66,6 +81,9 @@ RETURNS uuid LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $clos
  SET state='verified',closed_at=clock_timestamp()
  WHERE intent_id=p_intent_id AND actor_user_id=p_actor_user_id
  AND state='pending' AND credential_change_requested=false
+ AND EXISTS (SELECT 1 FROM cpi_it_recovery.metadata_evidence e
+   WHERE e.intent_id=p_intent_id AND e.recorded_at >= user_intents.created_at
+     AND e.recorded_at <= clock_timestamp() AND e.recorded_at > clock_timestamp() - interval '60 seconds')
  RETURNING intent_id;
 $close$;
 REVOKE ALL ON FUNCTION public.it_close_metadata_recovery_candidate(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;

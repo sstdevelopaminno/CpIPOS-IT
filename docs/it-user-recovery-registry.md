@@ -5,3 +5,6 @@ Required next integration: reviewed primary control-plane migration and ACL veri
 
 ## Metadata closure fixture only
 Reservations default to credential_change_requested=true. The trigger prevents changing that flag and closing credential-bearing intents as verified. The candidate closure RPC tests actor binding and pending-only metadata closure; it does not establish authoritative readback evidence itself. Do not deploy or wire it to a live route until evidence binding, all-writer fencing, least-privilege grants and manual credential resolution are reviewed. The existing service role remains trusted and has direct table permissions in this fixture.
+
+## Evidence binding fixture
+A private evidence table links a unique evidence UUID to one intent; service_role can read but cannot insert, update or delete evidence. Both direct verified transition and metadata closure RPC require a fresh evidence row (60-second experimental window). Fixture owner inserts synthetic attestations; no actual authoritative verifier exists yet. Production deployment and live writer integration remain prohibited until independent verifier identity, source readback, freshness policy, privileges and all-writer fencing are reviewed. This is not proof of successful Auth mutation.

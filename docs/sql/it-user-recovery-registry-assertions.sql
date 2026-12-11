@@ -18,6 +18,10 @@ DO $$ BEGIN
  EXCEPTION WHEN unique_violation THEN NULL; END;
 END $$;
 UPDATE cpi_it_recovery.user_intents SET state='manual_review';
+RESET ROLE;
+INSERT INTO cpi_it_recovery.metadata_evidence(evidence_id,intent_id)
+VALUES ('00000000-0000-4000-8000-000000000041','00000000-0000-4000-8000-000000000001');
+SET ROLE service_role;
 UPDATE cpi_it_recovery.user_intents SET state='verified',closed_at=clock_timestamp();
 DO $$ BEGIN
  BEGIN
@@ -60,6 +64,14 @@ INSERT INTO cpi_it_recovery.user_intents(intent_id,target_user_id,actor_user_id,
 VALUES ('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000032','00000000-0000-4000-8000-000000000033','patch',false);
 SELECT public.it_reserve_user_recovery_intent('00000000-0000-4000-8000-000000000034','00000000-0000-4000-8000-000000000035','00000000-0000-4000-8000-000000000033','patch');
 DO $check$ BEGIN
+ IF public.it_close_metadata_recovery_candidate('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000033') IS NOT NULL THEN RAISE EXCEPTION 'closure without evidence accepted'; END IF;
+ IF has_table_privilege('service_role','cpi_it_recovery.metadata_evidence','INSERT') THEN RAISE EXCEPTION 'service role can manufacture evidence'; END IF;
+END $check$;
+RESET ROLE;
+INSERT INTO cpi_it_recovery.metadata_evidence(evidence_id,intent_id)
+VALUES ('00000000-0000-4000-8000-000000000042','00000000-0000-4000-8000-000000000031');
+SET ROLE service_role;
+DO $check$ BEGIN
  IF public.it_close_metadata_recovery_candidate('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000036') IS NOT NULL THEN RAISE EXCEPTION 'wrong actor closed intent'; END IF;
  IF public.it_close_metadata_recovery_candidate('00000000-0000-4000-8000-000000000034','00000000-0000-4000-8000-000000000033') IS NOT NULL THEN RAISE EXCEPTION 'credential intent closed'; END IF;
  IF public.it_close_metadata_recovery_candidate('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000033') IS NULL THEN RAISE EXCEPTION 'metadata fixture closure failed'; END IF;
@@ -67,3 +79,12 @@ DO $check$ BEGIN
 END $check$;
 RESET ROLE;
 \echo CPI_IT_RECOVERY_METADATA_CLOSURE_SYNTHETIC_PASS
+
+DO $check$ BEGIN
+ BEGIN
+ INSERT INTO cpi_it_recovery.metadata_evidence(evidence_id,intent_id)
+ VALUES ('00000000-0000-4000-8000-000000000042','00000000-0000-4000-8000-000000000034');
+ RAISE EXCEPTION 'replayed evidence accepted';
+ EXCEPTION WHEN unique_violation THEN NULL; END;
+END $check$;
+\echo CPI_IT_RECOVERY_EVIDENCE_BINDING_SYNTHETIC_PASS
