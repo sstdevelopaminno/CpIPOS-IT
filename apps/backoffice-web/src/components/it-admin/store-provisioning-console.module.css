@@ -729,7 +729,9 @@
 
 .successDialog {
   width: min(620px, 100%);
-  overflow: hidden;
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid #cdd9e8;
   border-top: 5px solid #22a06b;
   border-radius: 18px;

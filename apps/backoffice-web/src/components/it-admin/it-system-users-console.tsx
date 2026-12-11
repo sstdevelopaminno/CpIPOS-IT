@@ -77,6 +77,9 @@ export function ItSystemUsersConsole() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<FormState | null>(null);
+  const [editPassword, setEditPassword] = useState(false);
+  const [editPin, setEditPin] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [temporaryPassword, setTemporaryPassword] = useState("");
@@ -123,7 +126,7 @@ export function ItSystemUsersConsole() {
       const response = await fetch("/api/it-admin/v1/it-users", {
         method: isCreate ? "POST" : "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(form)
+        body: JSON.stringify({ ...form, password: editPassword ? form.password : "", security_pin: editPin ? form.security_pin : "" })
       });
       const json = await response.json().catch(() => null) as {
         data?: {
@@ -220,7 +223,7 @@ export function ItSystemUsersConsole() {
         </div>
         <button
           type="button"
-          onClick={() => setForm({ ...emptyForm })}
+          onClick={() => { setEditPassword(false); setEditPin(false); setShowPassword(false); setError(""); setForm({ ...emptyForm }); }}
           className="rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow-sm"
         >
           เพิ่มผู้ใช้ IT
@@ -297,7 +300,7 @@ export function ItSystemUsersConsole() {
                   <td className="px-5 py-4 text-xs text-slate-500">{formatDate(user.updated_at)}</td>
                   <td className="px-5 py-4">
                     <div className="flex justify-end gap-2">
-                      <button type="button" onClick={() => setForm({
+                      <button type="button" onClick={() => { setEditPassword(false); setEditPin(false); setShowPassword(false); setError(""); setForm({
                         user_id: user.id,
                         full_name: user.full_name,
                         email: user.email,
@@ -307,7 +310,7 @@ export function ItSystemUsersConsole() {
                         security_pin: "",
                         avatar_url: user.avatar_url || "",
                         reason: ""
-                      })} className="rounded-lg border border-blue-200 px-3 py-2 text-xs font-bold text-blue-700">แก้ไข</button>
+                      }); }} className="rounded-lg border border-blue-200 px-3 py-2 text-xs font-bold text-blue-700">แก้ไข</button>
                       <button type="button" disabled={saving} onClick={() => void setActive(user, !user.is_active)}
                         className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700">
                         {user.is_active ? "ปิดใช้" : "เปิดใช้"}
@@ -326,19 +329,21 @@ export function ItSystemUsersConsole() {
       </section>
 
       {form ? (
-        <div className="fixed inset-0 z-[100] grid place-items-center bg-slate-950/45 p-4" onMouseDown={(event) => {
+        <div className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto overscroll-contain bg-slate-950/45 p-2 sm:p-4" onMouseDown={(event) => {
           if (event.currentTarget === event.target) setForm(null);
         }}>
-          <section className="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-2xl">
-            <div className="flex items-start justify-between gap-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="it-user-dialog-title" className="flex max-h-[calc(100dvh-1rem)] min-h-0 w-[min(100%,42rem)] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)]">
+            <header className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-4 py-3 sm:px-5">
               <div>
                 <span className="text-[10px] font-black tracking-[0.12em] text-blue-600">{form.user_id ? "EDIT IT USER" : "CREATE IT USER"}</span>
-                <h3 className="mt-1 text-2xl font-black text-slate-900">{form.user_id ? "แก้ไขผู้ใช้ระบบ IT" : "เพิ่มผู้ใช้ระบบ IT"}</h3>
+                <h3 id="it-user-dialog-title" className="mt-1 text-xl font-black text-slate-900 sm:text-2xl">{form.user_id ? "แก้ไขผู้ใช้ระบบ IT" : "เพิ่มผู้ใช้ระบบ IT"}</h3>
               </div>
-              <button type="button" onClick={() => setForm(null)} className="rounded-lg px-3 py-2 text-xl text-slate-500">×</button>
-            </div>
+              <button type="button" onClick={() => setForm(null)} aria-label="ปิด" className="rounded-lg px-3 py-2 text-xl text-slate-500">×</button>
+            </header>
 
-            <div className="mt-5 grid gap-4 md:grid-cols-2">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5" tabIndex={0} aria-label="ข้อมูลผู้ใช้ระบบ IT">
+            {error ? <p role="alert" className="mb-3 rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
+            <div className="grid gap-4 md:grid-cols-2">
               <Field label="ชื่อผู้ใช้" value={form.full_name} onChange={(value) => setForm({ ...form, full_name: value })} />
               <Field label="อีเมล Login" type="email" value={form.email} onChange={(value) => setForm({ ...form, email: value })} />
               <label className="grid gap-2">
@@ -361,6 +366,8 @@ export function ItSystemUsersConsole() {
                 <span className="text-sm font-bold text-slate-700">รูปโปรไฟล์ Support (URL)</span>
                 <input
                   type="url"
+                  name="it-support-avatar-url"
+                  autoComplete="off"
                   value={form.avatar_url}
                   onChange={(event) => setForm({ ...form, avatar_url: event.target.value.slice(0, 1000) })}
                   placeholder="https://...  · ว่างไว้จะใช้โลโก้ CpIPOS"
@@ -368,37 +375,43 @@ export function ItSystemUsersConsole() {
                 />
                 <span className="text-xs text-slate-500">ใช้แสดงใน Support Chat ฝั่งร้านค้า หากไม่ใส่จะใช้โลโก้ระบบแทน</span>
               </label>
-              <label className="grid gap-2 md:col-span-2">
+              <div className="grid gap-2 md:col-span-2">
+                <label className="flex items-center gap-2 text-sm font-bold text-slate-700"><input type="checkbox" checked={editPin} onChange={(event) => { setEditPin(event.target.checked); setForm({ ...form, security_pin: "" }); }} /> {form.user_id ? "เปลี่ยน Security PIN" : "ตั้ง Security PIN"}</label>
                 <span className="text-sm font-bold text-slate-700">Security PIN สำหรับยืนยันคำสั่ง Development Center</span>
-                <input
+                {editPin ? <input
+                  aria-label="Security PIN"
+                  name="it-user-new-security-pin"
                   type="password"
                   inputMode="numeric"
-                  autoComplete="off"
+                  autoComplete="new-password"
                   value={form.security_pin}
                   onChange={(event) => setForm({ ...form, security_pin: event.target.value.replace(/\D/g, "").slice(0, 12) })}
                   placeholder={form.user_id ? "ว่างไว้ถ้าไม่เปลี่ยน PIN · 4–12 หลัก" : "ตั้ง PIN 4–12 หลัก"}
                   className="rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
-                />
+                /> : null}
                 <span className="text-xs text-slate-500">ระบบเก็บเป็น bcrypt hash เท่านั้น และจะไม่แสดง PIN กลับมาบนหน้าจอ</span>
-              </label>
-              <label className="grid gap-2 md:col-span-2">
+              </div>
+              <div className="grid gap-2 md:col-span-2">
+                <label className="flex items-center gap-2 text-sm font-bold text-slate-700"><input type="checkbox" checked={editPassword} onChange={(event) => { setEditPassword(event.target.checked); setShowPassword(false); setForm({ ...form, password: "" }); }} /> {form.user_id ? "เปลี่ยนรหัสผ่าน" : "กำหนดรหัสผ่านเอง"}</label>
                 <span className="text-sm font-bold text-slate-700">รหัสผ่าน {form.user_id ? "ใหม่ (ว่างไว้ถ้าไม่เปลี่ยน)" : "(ว่างไว้ให้ระบบสร้างชั่วคราว)"}</span>
-                <div className="flex gap-2">
-                  <input type="text" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })}
+                {editPassword ? <div className="flex flex-wrap gap-2">
+                  <input aria-label="รหัสผ่านใหม่" name="it-user-new-password" autoComplete="new-password" type={showPassword ? "text" : "password"} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })}
                     className="min-w-0 flex-1 rounded-xl border border-slate-300 px-3 py-2.5 text-sm" />
                   <button type="button" onClick={() => setForm({ ...form, password: generatePassword() })}
                     className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold">สร้างรหัส</button>
-                </div>
-              </label>
+                  <button type="button" onClick={() => setShowPassword((visible) => !visible)} aria-pressed={showPassword} className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold">{showPassword ? "ซ่อนรหัส" : "แสดงรหัส"}</button>
+                </div> : null}
+              </div>
               <Field label="เหตุผล / หมายเหตุ" value={form.reason} onChange={(value) => setForm({ ...form, reason: value })} wide />
             </div>
+            </div>
 
-            <div className="mt-6 flex justify-end gap-3">
+            <footer className="flex shrink-0 flex-wrap justify-end gap-3 border-t border-slate-200 px-4 py-3 sm:px-5">
               <button type="button" onClick={() => setForm(null)} className="rounded-xl border border-slate-300 px-5 py-2.5 text-sm font-bold">ยกเลิก</button>
               <button type="button" disabled={saving} onClick={() => void save()} className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50">
                 {saving ? "กำลังบันทึก..." : "บันทึก"}
               </button>
-            </div>
+            </footer>
           </section>
         </div>
       ) : null}
@@ -421,5 +434,5 @@ function Field({ label, value, onChange, type = "text", wide = false }: {
   type?: "text" | "email";
   wide?: boolean;
 }) {
-  return <label className={`grid gap-2 ${wide ? "md:col-span-2" : ""}`}><span className="text-sm font-bold text-slate-700">{label}</span><input type={type} value={value} onChange={(event) => onChange(event.target.value)} className="rounded-xl border border-slate-300 px-3 py-2.5 text-sm" /></label>;
+  return <label className={`grid gap-2 ${wide ? "md:col-span-2" : ""}`}><span className="text-sm font-bold text-slate-700">{label}</span><input type={type} autoComplete="off" value={value} onChange={(event) => onChange(event.target.value)} className="rounded-xl border border-slate-300 px-3 py-2.5 text-sm" /></label>;
 }

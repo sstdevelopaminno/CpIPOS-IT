@@ -45,8 +45,8 @@ export function TenantNotificationLanguageModal({tenantId,onClose}:{tenantId:str
   }
   return (
     <div className="fixed inset-0 z-[120] grid place-items-center bg-slate-950/55 p-4" onMouseDown={event=>{if(event.target===event.currentTarget&&!saving)onClose();}}>
-      <section role="dialog" aria-modal="true" aria-labelledby="notification-language-title" className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl">
-        <div className="mb-4 flex items-start justify-between gap-3">
+      <section role="dialog" aria-modal="true" aria-labelledby="notification-language-title" className="flex max-h-[calc(100dvh-2rem)] min-h-0 w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white p-4 shadow-2xl sm:p-6">
+        <div className="mb-4 flex shrink-0 items-start justify-between gap-3">
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-blue-600">IT · STORE NOTIFICATION LANGUAGE</p>
             <h2 className="mt-1 text-xl font-bold" id="notification-language-title">ตั้งค่าภาษาระบบแจ้งเตือน</h2>
@@ -54,6 +54,7 @@ export function TenantNotificationLanguageModal({tenantId,onClose}:{tenantId:str
           </div>
           <button type="button" aria-label="ปิด" disabled={saving} onClick={onClose} className="rounded-lg border px-3 py-1.5 text-lg">×</button>
         </div>
+        <div className="min-h-0 overflow-y-auto overscroll-contain">
         <p className="mb-4 text-sm leading-relaxed text-slate-600">
           เลือกภาษาสำหรับการแจ้งเตือนของร้าน ทั้ง Email และ Push Notification โดยไม่เปลี่ยนภาษาหน้าขาย POS
           และไม่เปิดหรือปิดช่องทางการแจ้งเตือนที่ร้านตั้งไว้
@@ -70,7 +71,9 @@ export function TenantNotificationLanguageModal({tenantId,onClose}:{tenantId:str
           <div className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
             <strong>มีผลกับข้อความใหม่เท่านั้น</strong> · การส่งเดิมและใบเสร็จเก่าจะไม่ถูกแก้ไข
           </div>
-          <button type="button" onClick={()=>void save()} disabled={saving||language===data.language}
+        </div>:null}
+        </div>
+        {data?<div className="mt-4 shrink-0"><button type="button" onClick={()=>void save()} disabled={saving||language===data.language}
             className="w-full rounded-xl bg-blue-600 p-3 font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
             {saving?"กำลังบันทึก...":"บันทึกภาษาการแจ้งเตือน"}
           </button>

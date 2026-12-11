@@ -121,7 +121,7 @@ function senderLabel(raw: string) {
   const value = String(raw || "").trim();
   if (!value) return "ไม่ทราบผู้ส่ง";
   const match = value.match(/^"?([^"<]+)"?\s*</);
-  const label = match?.[1]?.trim() || value.replace(/<[^>]+>/g, "").trim() || value;
+  const label = match?.[1]?.trim() || value.split("<", 1)[0].trim() || value;
   return label.length > 52 ? label.slice(0, 49) + "…" : label;
 }
 
@@ -926,20 +926,20 @@ export function SupportMailConsole() {
       {replyOpen && detail?.thread ? (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/30 p-4 backdrop-blur-[1px]"
           onMouseDown={(event) => { if (event.currentTarget === event.target) setReplyOpen(false); }}>
-          <section className="flex h-[520px] w-[min(760px,100%)] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-2xl">
-            <header className="flex items-center gap-3 bg-[#17324d] px-4 py-3 text-white">
+          <section className="flex h-[520px] max-h-[calc(100dvh-2rem)] min-h-0 w-[min(760px,100%)] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-2xl">
+            <header className="flex shrink-0 items-center gap-3 bg-[#17324d] px-4 py-3 text-white">
               <strong className="text-sm">ตอบกลับอีเมล</strong>
               <span className="ml-auto truncate text-[10px] text-slate-300">{mailbox}</span>
               <button type="button" onClick={() => setReplyOpen(false)} className="rounded-lg px-2 py-1 text-lg leading-none hover:bg-white/10">×</button>
             </header>
-            <div className="grid gap-1 border-b border-slate-200 px-4 py-3 text-xs text-slate-600">
+            <div className="grid shrink-0 gap-1 border-b border-slate-200 px-4 py-3 text-xs text-slate-600">
               <div><strong className="text-slate-800">ถึง:</strong> {replyTarget || "ผู้ส่ง"}</div>
               <div className="truncate"><strong className="text-slate-800">เรื่อง:</strong> Re: {detail.thread.subject || "(ไม่มีหัวข้อ)"}</div>
             </div>
             <textarea value={replyBody} onChange={(event) => setReplyBody(event.target.value)}
               placeholder="พิมพ์ข้อความตอบกลับ…" autoFocus
               className="min-h-0 flex-1 resize-none px-4 py-4 text-sm leading-7 outline-none" />
-            <footer className="flex items-center border-t border-slate-100 px-4 py-3">
+            <footer className="flex shrink-0 flex-wrap items-center border-t border-slate-100 px-4 py-3">
               <button type="button" onClick={() => void sendReply()}
                 disabled={busy === "reply" || !replyBody.trim()}
                 className="rounded-full bg-[#1d4ed8] px-6 py-2.5 text-xs font-black text-white shadow-sm hover:bg-blue-700 disabled:opacity-50">
@@ -957,7 +957,7 @@ export function SupportMailConsole() {
       {deleteDialog ? (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-[1px]"
           onMouseDown={(event) => { if (event.currentTarget === event.target && busy !== "trash") setDeleteDialog(null); }}>
-          <section className="w-[min(460px,100%)] rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+          <section className="max-h-[calc(100dvh-2rem)] w-[min(460px,100%)] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
             <div className="flex h-11 w-11 items-center justify-center rounded-full bg-red-50 text-xl text-red-600">✕</div>
             <h3 className="mt-4 text-lg font-black text-slate-950">{deleteDialog.title}</h3>
             <p className="mt-2 text-sm leading-6 text-slate-500">{deleteDialog.detail}</p>
