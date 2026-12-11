@@ -30,3 +30,4 @@ jobs:
         run: |
           export IT_UAT_TOOLS="$RUNNER_TEMP/cpi-it-uat"
           node apps/backoffice-web/scripts/verify-it-user-browser.mjs
+          MONITOR_UAT_TOOLS="$IT_UAT_TOOLS" node apps/backoffice-web/scripts/verify-receipt-dom-security.mjs
