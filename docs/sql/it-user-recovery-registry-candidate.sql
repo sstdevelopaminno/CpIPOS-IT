@@ -1,0 +1,46 @@
+-- Isolated candidate only. Not a registered production migration.
+BEGIN;
+CREATE SCHEMA cpi_it_recovery;
+REVOKE ALL ON SCHEMA cpi_it_recovery FROM PUBLIC, anon, authenticated, service_role;
+GRANT USAGE ON SCHEMA cpi_it_recovery TO service_role;
+CREATE TABLE cpi_it_recovery.user_intents (
+  intent_id uuid PRIMARY KEY,
+  target_user_id uuid NOT NULL,
+  actor_user_id uuid NOT NULL,
+  operation text NOT NULL CHECK (operation IN ('patch','archive')),
+  state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','verified','manual_review')),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  closed_at timestamptz,
+  CHECK ((state = 'verified') = (closed_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX user_intents_one_unresolved
+  ON cpi_it_recovery.user_intents(target_user_id)
+  WHERE state IN ('pending','manual_review');
+ALTER TABLE cpi_it_recovery.user_intents ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE cpi_it_recovery.user_intents FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT, INSERT ON TABLE cpi_it_recovery.user_intents TO service_role;
+GRANT UPDATE (state,closed_at) ON TABLE cpi_it_recovery.user_intents TO service_role;
+-- Only the trusted server role can read or insert records. No public RPC.
+CREATE POLICY recovery_select ON cpi_it_recovery.user_intents FOR SELECT TO service_role USING (true);
+CREATE POLICY recovery_insert ON cpi_it_recovery.user_intents FOR INSERT TO service_role WITH CHECK (state='pending' AND closed_at IS NULL);
+CREATE POLICY recovery_update ON cpi_it_recovery.user_intents FOR UPDATE TO service_role USING (state IN ('pending','manual_review')) WITH CHECK (state IN ('manual_review','verified'));
+-- BYPASSRLS service roles also need a hard transition invariant.
+CREATE FUNCTION cpi_it_recovery.guard_intent() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.state <> 'pending' OR NEW.closed_at IS NOT NULL THEN RAISE EXCEPTION 'invalid initial recovery state'; END IF;
+  ELSE
+    IF OLD.state = 'verified' OR NEW.state NOT IN ('manual_review','verified') OR
+       NEW.intent_id IS DISTINCT FROM OLD.intent_id OR NEW.target_user_id IS DISTINCT FROM OLD.target_user_id OR
+       NEW.actor_user_id IS DISTINCT FROM OLD.actor_user_id OR NEW.operation IS DISTINCT FROM OLD.operation OR
+       NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+      RAISE EXCEPTION 'invalid recovery transition';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION cpi_it_recovery.guard_intent() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER guard_intent BEFORE INSERT OR UPDATE ON cpi_it_recovery.user_intents
+FOR EACH ROW EXECUTE FUNCTION cpi_it_recovery.guard_intent();
+COMMIT;

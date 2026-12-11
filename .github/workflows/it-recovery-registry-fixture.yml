@@ -1,0 +1,28 @@
+name: IT isolated credential recovery registry
+on:
+  pull_request:
+    paths:
+      - docs/sql/it-user-recovery-registry-*.sql
+      - .github/workflows/it-recovery-registry-fixture.yml
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run isolated PG17 registry assertions
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="cpi-it-recovery-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run -d --rm --name "$name" -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/docs/sql:/fixture:ro" postgres:17 >/dev/null
+          for i in {1..60}; do
+            if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$name" psql -X -U postgres -v ON_ERROR_STOP=1 -f /fixture/it-user-recovery-registry-assertions.sql
