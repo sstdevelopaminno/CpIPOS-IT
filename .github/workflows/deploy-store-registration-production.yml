@@ -1,19 +1,26 @@
 name: Deploy CpIPOS IT Web to Production
 
-# Manual recovery deployment via Vercel CLI.
-#
-# Normal Production releases are handled by the Vercel Git integration on main.
-# Keep this workflow manual-only to avoid a second deployment path and false
-# failure statuses when the optional repository secret VERCEL_TOKEN is absent.
-
+# Manual recovery only. Stage a production build without assigning the live domain.
+# Promotion requires separate reviewed UAT and explicit release authorization.
 on:
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: "Exact reviewed main commit SHA"
+        required: true
+        type: string
+concurrency:
+  group: it-protected-production-stage
+  cancel-in-progress: false
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   deploy-production:
+    if: github.ref == 'refs/heads/main' && github.repository == 'sstdevelopaminno/CpIPOS-IT' && github.sha == inputs.expected_sha
+    environment: it-production-release
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -23,8 +30,11 @@ jobs:
       VERCEL_CLI_VERSION: 59.19.1
 
     steps:
-      - name: Checkout latest main
-        uses: actions/checkout@v4
+      - name: Checkout exact main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -36,21 +46,35 @@ jobs:
           corepack enable
           corepack prepare pnpm@10.33.4 --activate
 
+      - name: Verify exact reviewed main and successful CI and security workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          for workflow in "CI IT Admin Web" "CPI Security Gate"; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&branch=main&per_page=100" |
+              jq -es --arg name "$workflow" --arg sha "$GITHUB_SHA" '([.[].workflow_runs[] | select(.name==$name and .head_sha==$sha and .head_branch=="main" and (.event=="push" or .event=="workflow_dispatch"))] | sort_by(.created_at) | last | .conclusion) == "success"' >/dev/null
+          done
+
       - name: Validate Vercel token
         env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_TOKEN: ${{ secrets.CPI_IT_VERCEL_DEPLOY_TOKEN }}
         run: |
           if [ -z "${VERCEL_TOKEN:-}" ]; then
-            echo "::error::Missing repository secret VERCEL_TOKEN."
+            echo "::error::Missing protected deployment credential."
             exit 1
           fi
 
       - name: Resolve and link Production project
         env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_TOKEN: ${{ secrets.CPI_IT_VERCEL_DEPLOY_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
+          node scripts/deployment/verify-it-vercel-target.mjs
           project_json=$(curl --fail --silent --show-error \
             -H "Authorization: Bearer $VERCEL_TOKEN" \
             "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_NAME?teamId=$VERCEL_TEAM_ID")
@@ -73,35 +97,40 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      - name: Lint
+        run: pnpm lint
+
       - name: Tests
         run: pnpm --filter backoffice-web exec vitest run --passWithNoTests
 
       - name: Pull Production environment
         env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_TOKEN: ${{ secrets.CPI_IT_VERCEL_DEPLOY_TOKEN }}
         run: >
           npx --yes vercel@$VERCEL_CLI_VERSION pull
           --yes --environment=production
-          --token="$VERCEL_TOKEN"
           --scope="$VERCEL_TEAM_ID"
           --cwd apps/backoffice-web
 
       - name: Build Production
         env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_TOKEN: ${{ secrets.CPI_IT_VERCEL_DEPLOY_TOKEN }}
         run: >
           npx --yes vercel@$VERCEL_CLI_VERSION build
           --prod
-          --token="$VERCEL_TOKEN"
           --scope="$VERCEL_TEAM_ID"
           --cwd apps/backoffice-web
 
-      - name: Deploy Production only
+      - name: Recheck main before staging
         env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+
+      - name: Stage Production without live domain assignment
+        env:
+          VERCEL_TOKEN: ${{ secrets.CPI_IT_VERCEL_DEPLOY_TOKEN }}
         run: >
           npx --yes vercel@$VERCEL_CLI_VERSION deploy
-          --prebuilt --prod
-          --token="$VERCEL_TOKEN"
+          --prebuilt --prod --skip-domain
           --scope="$VERCEL_TEAM_ID"
           --cwd apps/backoffice-web
