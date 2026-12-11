@@ -11,6 +11,7 @@ CREATE TABLE cpi_it_recovery.user_intents (
   state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','verified','manual_review')),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   closed_at timestamptz,
+  credential_change_requested boolean NOT NULL DEFAULT true,
   CHECK ((state = 'verified') = (closed_at IS NOT NULL))
 );
 CREATE UNIQUE INDEX user_intents_one_unresolved
@@ -34,7 +35,9 @@ BEGIN
     IF OLD.state = 'verified' OR NEW.state NOT IN ('manual_review','verified') OR
        NEW.intent_id IS DISTINCT FROM OLD.intent_id OR NEW.target_user_id IS DISTINCT FROM OLD.target_user_id OR
        NEW.actor_user_id IS DISTINCT FROM OLD.actor_user_id OR NEW.operation IS DISTINCT FROM OLD.operation OR
-       NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+       NEW.created_at IS DISTINCT FROM OLD.created_at OR
+       NEW.credential_change_requested IS DISTINCT FROM OLD.credential_change_requested OR
+       (NEW.state = 'verified' AND OLD.credential_change_requested) THEN
       RAISE EXCEPTION 'invalid recovery transition';
     END IF;
   END IF;
@@ -57,4 +60,14 @@ RETURNS uuid LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $rpc$
 $rpc$;
 REVOKE ALL ON FUNCTION public.it_mark_user_recovery_manual(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.it_mark_user_recovery_manual(uuid,uuid) TO service_role;
+CREATE FUNCTION public.it_close_metadata_recovery_candidate(p_intent_id uuid,p_actor_user_id uuid)
+RETURNS uuid LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $close$
+ UPDATE cpi_it_recovery.user_intents
+ SET state='verified',closed_at=clock_timestamp()
+ WHERE intent_id=p_intent_id AND actor_user_id=p_actor_user_id
+ AND state='pending' AND credential_change_requested=false
+ RETURNING intent_id;
+$close$;
+REVOKE ALL ON FUNCTION public.it_close_metadata_recovery_candidate(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.it_close_metadata_recovery_candidate(uuid,uuid) TO service_role;
 COMMIT;

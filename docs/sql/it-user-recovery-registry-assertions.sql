@@ -8,8 +8,8 @@ DO $$ BEGIN
  IF has_table_privilege('service_role','cpi_it_recovery.user_intents','DELETE') THEN RAISE EXCEPTION 'unexpected delete privilege'; END IF;
 END $$;
 SET ROLE service_role;
-INSERT INTO cpi_it_recovery.user_intents(intent_id,target_user_id,actor_user_id,operation)
-VALUES ('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000003','patch');
+INSERT INTO cpi_it_recovery.user_intents(intent_id,target_user_id,actor_user_id,operation,credential_change_requested)
+VALUES ('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000003','patch',false);
 DO $$ BEGIN
  BEGIN
  INSERT INTO cpi_it_recovery.user_intents(intent_id,target_user_id,actor_user_id,operation)
@@ -49,3 +49,21 @@ DO $$ BEGIN
 END $$;
 RESET ROLE;
 \echo CPI_IT_RECOVERY_RPC_BOUNDARY_SYNTHETIC_PASS
+
+DO $check$ BEGIN
+ IF has_function_privilege('anon','public.it_close_metadata_recovery_candidate(uuid,uuid)','EXECUTE')
+ OR has_function_privilege('authenticated','public.it_close_metadata_recovery_candidate(uuid,uuid)','EXECUTE')
+ THEN RAISE EXCEPTION 'closure RPC exposed'; END IF;
+END $check$;
+SET ROLE service_role;
+INSERT INTO cpi_it_recovery.user_intents(intent_id,target_user_id,actor_user_id,operation,credential_change_requested)
+VALUES ('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000032','00000000-0000-4000-8000-000000000033','patch',false);
+SELECT public.it_reserve_user_recovery_intent('00000000-0000-4000-8000-000000000034','00000000-0000-4000-8000-000000000035','00000000-0000-4000-8000-000000000033','patch');
+DO $check$ BEGIN
+ IF public.it_close_metadata_recovery_candidate('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000036') IS NOT NULL THEN RAISE EXCEPTION 'wrong actor closed intent'; END IF;
+ IF public.it_close_metadata_recovery_candidate('00000000-0000-4000-8000-000000000034','00000000-0000-4000-8000-000000000033') IS NOT NULL THEN RAISE EXCEPTION 'credential intent closed'; END IF;
+ IF public.it_close_metadata_recovery_candidate('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000033') IS NULL THEN RAISE EXCEPTION 'metadata fixture closure failed'; END IF;
+ IF public.it_close_metadata_recovery_candidate('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000033') IS NOT NULL THEN RAISE EXCEPTION 'duplicate closure accepted'; END IF;
+END $check$;
+RESET ROLE;
+\echo CPI_IT_RECOVERY_METADATA_CLOSURE_SYNTHETIC_PASS
