@@ -121,7 +121,7 @@ function senderLabel(raw: string) {
   const value = String(raw || "").trim();
   if (!value) return "ไม่ทราบผู้ส่ง";
   const match = value.match(/^"?([^"<]+)"?\s*</);
-  const label = match?.[1]?.trim() || value.replace(/<[^>]+>/g, "").trim() || value;
+  const label = match?.[1]?.trim() || value.split("<", 1)[0].trim() || value;
   return label.length > 52 ? label.slice(0, 49) + "…" : label;
 }
 
