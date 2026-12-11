@@ -88,4 +88,30 @@ RETURNS uuid LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $clos
 $close$;
 REVOKE ALL ON FUNCTION public.it_close_metadata_recovery_candidate(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.it_close_metadata_recovery_candidate(uuid,uuid) TO service_role;
+
+-- Synthetic authority separation. This role has no login or production credentials.
+CREATE ROLE cpi_recovery_verifier NOLOGIN NOINHERIT NOBYPASSRLS;
+GRANT USAGE ON SCHEMA cpi_it_recovery TO cpi_recovery_verifier;
+CREATE TABLE cpi_it_recovery.expected_metadata (
+ intent_id uuid PRIMARY KEY REFERENCES cpi_it_recovery.user_intents(intent_id),
+ expected_role text NOT NULL CHECK (expected_role IN ('it_admin','it_support')),
+ expected_email text NOT NULL CHECK (length(expected_email) BETWEEN 1 AND 254),
+ expected_full_name text NOT NULL CHECK (length(expected_full_name) BETWEEN 1 AND 160),
+ expected_active boolean NOT NULL,
+ expected_archived boolean NOT NULL,
+ CHECK (NOT (expected_active AND expected_archived))
+);
+ALTER TABLE cpi_it_recovery.expected_metadata ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON cpi_it_recovery.expected_metadata FROM PUBLIC, anon, authenticated, service_role, cpi_recovery_verifier;
+GRANT SELECT ON cpi_it_recovery.expected_metadata TO cpi_recovery_verifier;
+CREATE POLICY verifier_expected_read ON cpi_it_recovery.expected_metadata FOR SELECT TO cpi_recovery_verifier USING (true);
+GRANT SELECT ON cpi_it_recovery.user_intents TO cpi_recovery_verifier;
+CREATE POLICY verifier_intent_read ON cpi_it_recovery.user_intents FOR SELECT TO cpi_recovery_verifier USING (true);
+GRANT INSERT (evidence_id,intent_id) ON cpi_it_recovery.metadata_evidence TO cpi_recovery_verifier;
+CREATE POLICY verifier_evidence_insert ON cpi_it_recovery.metadata_evidence FOR INSERT TO cpi_recovery_verifier WITH CHECK (
+ EXISTS (SELECT 1 FROM cpi_it_recovery.user_intents i JOIN cpi_it_recovery.expected_metadata m USING(intent_id)
+ WHERE i.intent_id=metadata_evidence.intent_id AND i.state='pending' AND NOT i.credential_change_requested)
+);
+-- An owner seeds immutable expected metadata in this fixture only.
+-- A production reservation must atomically persist the authorized expected state.
 COMMIT;

@@ -120,3 +120,44 @@ BEGIN
 END $fresh$;
 RESET ROLE;
 \echo CPI_IT_RECOVERY_EVIDENCE_FRESHNESS_SYNTHETIC_PASS
+
+-- Separate verifier authority: synthetic identities only; no actual Auth calls.
+RESET ROLE;
+INSERT INTO cpi_it_recovery.user_intents(intent_id,target_user_id,actor_user_id,operation,credential_change_requested)
+VALUES
+ ('00000000-0000-4000-8000-000000000091','00000000-0000-4000-8000-000000000092','00000000-0000-4000-8000-000000000093','patch',false),
+ ('00000000-0000-4000-8000-000000000094','00000000-0000-4000-8000-000000000095','00000000-0000-4000-8000-000000000093','patch',true),
+ ('00000000-0000-4000-8000-000000000096','00000000-0000-4000-8000-000000000097','00000000-0000-4000-8000-000000000093','patch',false);
+INSERT INTO cpi_it_recovery.expected_metadata(intent_id,expected_role,expected_email,expected_full_name,expected_active,expected_archived)
+VALUES
+ ('00000000-0000-4000-8000-000000000091','it_support','fixture@example.invalid','Fixture User',true,false),
+ ('00000000-0000-4000-8000-000000000094','it_support','fixture2@example.invalid','Fixture Two',true,false);
+DO $roles$ BEGIN
+ IF pg_has_role('service_role','cpi_recovery_verifier','MEMBER') THEN RAISE EXCEPTION 'writer inherits verifier'; END IF;
+ IF has_table_privilege('service_role','cpi_it_recovery.expected_metadata','UPDATE') OR has_table_privilege('service_role','cpi_it_recovery.expected_metadata','INSERT') OR has_table_privilege('service_role','cpi_it_recovery.expected_metadata','DELETE') THEN RAISE EXCEPTION 'writer can change expected state'; END IF;
+ IF has_table_privilege('cpi_recovery_verifier','cpi_it_recovery.expected_metadata','UPDATE') OR has_table_privilege('cpi_recovery_verifier','cpi_it_recovery.user_intents','UPDATE') THEN RAISE EXCEPTION 'verifier can mutate intent'; END IF;
+ IF has_column_privilege('cpi_recovery_verifier','cpi_it_recovery.metadata_evidence','recorded_at','INSERT') THEN RAISE EXCEPTION 'verifier can supply evidence timestamp'; END IF;
+ IF has_function_privilege('cpi_recovery_verifier','public.it_close_metadata_recovery_candidate(uuid,uuid)','EXECUTE') THEN RAISE EXCEPTION 'verifier can close intent'; END IF;
+END $roles$;
+SET ROLE cpi_recovery_verifier;
+INSERT INTO cpi_it_recovery.metadata_evidence(evidence_id,intent_id)
+VALUES ('00000000-0000-4000-8000-000000000098','00000000-0000-4000-8000-000000000091');
+DO $roles$ BEGIN
+ BEGIN
+  INSERT INTO cpi_it_recovery.metadata_evidence(evidence_id,intent_id)
+  VALUES ('00000000-0000-4000-8000-000000000099','00000000-0000-4000-8000-000000000094');
+  RAISE EXCEPTION 'credential evidence accepted';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+  INSERT INTO cpi_it_recovery.metadata_evidence(evidence_id,intent_id)
+  VALUES ('00000000-0000-4000-8000-000000000100','00000000-0000-4000-8000-000000000096');
+  RAISE EXCEPTION 'unbound evidence accepted';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $roles$;
+RESET ROLE;
+SET ROLE service_role;
+DO $roles$ BEGIN
+ IF public.it_close_metadata_recovery_candidate('00000000-0000-4000-8000-000000000091','00000000-0000-4000-8000-000000000093') IS NULL THEN RAISE EXCEPTION 'bound fixture closure failed'; END IF;
+END $roles$;
+RESET ROLE;
+\echo CPI_IT_RECOVERY_VERIFIER_ROLE_SYNTHETIC_PASS

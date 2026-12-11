@@ -8,3 +8,6 @@ Reservations default to credential_change_requested=true. The trigger prevents c
 
 ## Evidence binding fixture
 A private evidence table links a unique evidence UUID to one intent; service_role can read but cannot insert, update or delete evidence. Both direct verified transition and metadata closure RPC require a fresh evidence row (60-second experimental window). Fixture owner inserts synthetic attestations; no actual authoritative verifier exists yet. Production deployment and live writer integration remain prohibited until independent verifier identity, source readback, freshness policy, privileges and all-writer fencing are reviewed. This is not proof of successful Auth mutation.
+
+## Independent verifier authority fixture
+A NOLOGIN NOBYPASSRLS verifier role can read immutable owner-seeded expected metadata and insert only evidence IDs and intent IDs for eligible pending noncredential intents. Database-generated evidence timestamps cannot be supplied by the verifier. The service role cannot modify expected metadata or manufacture evidence. Existing owner-seeded legacy fixture evidence and closure remain for compatibility; full closure-side expected-state enforcement, atomic authorized reservation, separate deployed identity and authoritative source attestation are still required. No production migration or runtime caller is introduced.
