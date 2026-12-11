@@ -183,11 +183,13 @@ export async function POST(request: Request) {
       userAgent: context.requestMeta.userAgent ?? undefined
     });
 
-    return ok({
+    const response = ok({
       user: profile.data,
       temporary_password: suppliedPassword ? null : password,
       pin_changed: Boolean(pinHash)
     }, 201);
+    response.headers.set("cache-control", "private, no-store");
+    return response;
   } catch (error) {
     return guardItAdminError(error);
   }

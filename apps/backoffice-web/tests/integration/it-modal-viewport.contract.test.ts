@@ -48,3 +48,18 @@ describe("IT modal viewport and credential contracts", () => {
     expect(provisioning).toMatch(/\.successDialog\s*\{[^}]*max-height: calc\(100dvh - 48px\);[^}]*overflow-y: auto;/);
   });
 });
+
+
+describe("IT credential server-side security contracts", () => {
+  it("explicitly denies archived profiles even if marked active", () => {
+    const guard = readFileSync(resolve(process.cwd(), "src/lib/it-admin-guard.ts"), "utf8");
+    expect(guard).toContain("profileLookup.data.archived_at !== null");
+  });
+  it("marks the temporary-password creation response private and non-cacheable", () => {
+    const route = readFileSync(resolve(process.cwd(), "src/app/api/it-admin/v1/it-users/route.ts"), "utf8");
+    const post = route.slice(route.indexOf("export async function POST"), route.indexOf("export async function PATCH"));
+    expect(post).toContain('temporary_password: suppliedPassword ? null : password');
+    expect(post).toContain('response.headers.set("cache-control", "private, no-store")');
+    expect(post).toContain("return response;");
+  });
+});
