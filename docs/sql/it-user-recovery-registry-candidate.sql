@@ -44,17 +44,17 @@ REVOKE ALL ON FUNCTION cpi_it_recovery.guard_intent() FROM PUBLIC, anon, authent
 CREATE TRIGGER guard_intent BEFORE INSERT OR UPDATE ON cpi_it_recovery.user_intents
 FOR EACH ROW EXECUTE FUNCTION cpi_it_recovery.guard_intent();
 CREATE FUNCTION public.it_reserve_user_recovery_intent(p_intent_id uuid,p_target_user_id uuid,p_actor_user_id uuid,p_operation text)
-RETURNS uuid LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $
+RETURNS uuid LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $rpc$
  INSERT INTO cpi_it_recovery.user_intents(intent_id,target_user_id,actor_user_id,operation)
  VALUES (p_intent_id,p_target_user_id,p_actor_user_id,p_operation) RETURNING intent_id;
-$;
+$rpc$;
 REVOKE ALL ON FUNCTION public.it_reserve_user_recovery_intent(uuid,uuid,uuid,text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.it_reserve_user_recovery_intent(uuid,uuid,uuid,text) TO service_role;
 CREATE FUNCTION public.it_mark_user_recovery_manual(p_intent_id uuid,p_actor_user_id uuid)
-RETURNS uuid LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $
+RETURNS uuid LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $rpc$
  UPDATE cpi_it_recovery.user_intents SET state='manual_review'
  WHERE intent_id=p_intent_id AND actor_user_id=p_actor_user_id AND state='pending' RETURNING intent_id;
-$;
+$rpc$;
 REVOKE ALL ON FUNCTION public.it_mark_user_recovery_manual(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.it_mark_user_recovery_manual(uuid,uuid) TO service_role;
 COMMIT;
