@@ -1,0 +1,32 @@
+name: IT user responsive browser fixture
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  browser-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Install workspace dependencies
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.33.4 --activate
+          pnpm install --frozen-lockfile
+      - name: Install fixture tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/cpi-it-uat"
+          npm install --prefix "$RUNNER_TEMP/cpi-it-uat" --no-audit --no-fund --ignore-scripts esbuild@0.25.12 playwright@1.56.1
+          "$RUNNER_TEMP/cpi-it-uat/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Exercise actual user component with mocked API
+        run: |
+          export IT_UAT_TOOLS="$RUNNER_TEMP/cpi-it-uat"
+          node apps/backoffice-web/scripts/verify-it-user-browser.mjs
