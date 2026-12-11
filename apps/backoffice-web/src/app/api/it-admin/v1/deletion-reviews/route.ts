@@ -1,6 +1,7 @@
 import { appendAuditLog } from "@/lib/audit-log";
 import { appendItAuditLog } from "@/lib/it-control-plane";
 import { fail, ok } from "@/lib/http";
+import { isHistoricalReconciliationBusy, refreshDeletionReviewWithRetry } from "@/lib/services/it-admin/deletion-review-refresh";
 import { assertItSupportAction, guardItAdminError, requireItAdmin } from "@/lib/it-admin-guard";
 import { sanitizeMdmReasonText } from "@/lib/mdm/commandPolicy";
 import { enforceRateLimit } from "@/lib/server/rate-limit";
@@ -47,7 +48,10 @@ function isUuid(value: string) {
 }
 
 async function loadRows(admin: Awaited<ReturnType<typeof requireItAdmin>>) {
-  const refreshed = await admin.supabase.rpc("refresh_tenant_deletion_reviews");
+  const refreshed = await refreshDeletionReviewWithRetry(() => admin.supabase.rpc("refresh_tenant_deletion_reviews"));
+  if (isHistoricalReconciliationBusy(refreshed.error)) {
+    throw new Error("it237_reconciliation_busy_retry");
+  }
   if (refreshed.error) {
     throw new Error(`tenant_deletion_review_refresh_failed:${refreshed.error.message}`);
   }
@@ -291,7 +295,12 @@ export async function GET() {
     response.headers.set("x-admin-api-ms", String(Date.now() - startedAt));
     return response;
   } catch (error) {
-    const response = guardItAdminError(error);
+    const busy = error instanceof Error && error.message === "it237_reconciliation_busy_retry";
+    const response = busy
+      ? fail("deletion_review_refresh_busy", "ระบบกำลังปรับปรุงข้อมูล Lifecycle กรุณาลองใหม่อีกครั้ง", 503)
+      : guardItAdminError(error);
+    if (busy) response.headers.set("retry-after", "2");
+    response.headers.set("cache-control", "private, no-store");
     response.headers.set("x-admin-api-ms", String(Date.now() - startedAt));
     return response;
   }
