@@ -251,13 +251,40 @@ export async function PATCH(request: Request) {
 
     if (updated.error) throw new Error(updated.error.message);
 
-    await syncAuthUser(context.supabase.auth.admin, userId, {
-      email: normalizedEmail || undefined,
-      password: password || undefined,
-      platformRole,
-      isActive: typeof body.is_active === "boolean" ? isActive : undefined,
-      fullName: fullName || undefined
-    });
+    try {
+      await syncAuthUser(context.supabase.auth.admin, userId, {
+        email: normalizedEmail || undefined,
+        password: password || undefined,
+        platformRole,
+        isActive: typeof body.is_active === "boolean" ? isActive : undefined,
+        fullName: fullName || undefined
+      });
+    } catch {
+      // The Auth outcome can be ambiguous (e.g. network failure after commit).
+      // Never blindly restore old privileges or retry a password automatically.
+      await appendAuditLog({
+        actorUserId: context.auth.userId,
+        actorRole: context.auth.platformRole,
+        action: "it_system_user_auth_reconciliation_required",
+        targetTable: "users_profiles",
+        targetId: userId,
+        targetUserId: userId,
+        module: "it_admin",
+        beforeData: current.data,
+        afterData: {
+          ...updated.data,
+          auth_sync_confirmed: false,
+          password_change_requested: Boolean(password),
+          security_pin_changed: Boolean(pinHash),
+          reason: text(body.reason, 240) || null
+        },
+        ipAddress: context.requestMeta.ipAddress ?? undefined,
+        userAgent: context.requestMeta.userAgent ?? undefined
+      });
+      const response = fail("it_user_auth_reconciliation_required", "บันทึกโปรไฟล์แล้ว แต่ยังยืนยันการอัปเดต Auth ไม่ได้ กรุณาตรวจสอบสถานะบัญชีก่อนดำเนินการอีกครั้ง", 409);
+      response.headers.set("cache-control", "private, no-store");
+      return response;
+    }
 
     await appendAuditLog({
       actorUserId: context.auth.userId,

@@ -63,3 +63,16 @@ describe("IT credential server-side security contracts", () => {
     expect(post).toContain("return response;");
   });
 });
+
+
+describe("IT user partial Auth failure contract", () => {
+  it("records reconciliation required instead of reporting a successful edit", () => {
+    const route = readFileSync(resolve(process.cwd(), "src/app/api/it-admin/v1/it-users/route.ts"), "utf8");
+    const patch = route.slice(route.indexOf("export async function PATCH"), route.indexOf("export async function DELETE"));
+    expect(patch).toContain('action: "it_system_user_auth_reconciliation_required"');
+    expect(patch).toContain("auth_sync_confirmed: false");
+    expect(patch).toContain('fail("it_user_auth_reconciliation_required"');
+    expect(patch).toContain("password_change_requested: Boolean(password)");
+    expect(patch.indexOf('fail("it_user_auth_reconciliation_required"')).toBeLessThan(patch.indexOf('action: password ?'));
+  });
+});
