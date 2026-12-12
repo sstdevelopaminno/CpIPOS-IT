@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { readPrintAgentCredential } from "@/components/printing/browser-print-agent-credential";
 import {
   BROWSER_PRINT_AGENT_CONFIG_EVENT,
   BROWSER_PRINT_AGENT_KEY,
@@ -95,7 +96,7 @@ function readConfig() {
   }
   return {
     enabled: window.localStorage.getItem(BROWSER_PRINT_AGENT_BLUETOOTH_ENABLED_KEY) === "1",
-    agentKey: window.localStorage.getItem(BROWSER_PRINT_AGENT_KEY)?.trim() ?? "",
+    agentKey: readPrintAgentCredential(),
     serviceUuid: window.localStorage.getItem(BROWSER_PRINT_AGENT_BLUETOOTH_SERVICE_UUID_KEY)?.trim() ?? "",
     characteristicUuid: window.localStorage.getItem(BROWSER_PRINT_AGENT_BLUETOOTH_CHARACTERISTIC_UUID_KEY)?.trim() ?? ""
   };

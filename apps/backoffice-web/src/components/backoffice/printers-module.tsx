@@ -1,5 +1,6 @@
 "use client";
 
+import { readPrintAgentCredential, setPrintAgentCredential, clearPrintAgentCredential } from "@/components/printing/browser-print-agent-credential";
 import type { CSSProperties, FormEvent } from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { EmptyState, ErrorState, LoadingState } from "@/components/backoffice/list-state";
@@ -132,7 +133,7 @@ const text = {
   reconnectSerialPrinter: "เชื่อมต่ออัตโนมัติ",
   testBrowserSerial: "ทดสอบ Web Serial",
   browserAgentUnsupported: "Browser นี้ไม่รองรับ Web Serial ให้ใช้ Chrome/Edge บน Windows หรือใช้ Windows POS app",
-  browserAgentSaved: "บันทึก Browser Print Agent แล้ว",
+  browserAgentSaved: "บันทึก Browser Print Agent แล้ว (Secret ใช้ได้ในหน้านี้ ต้องกรอกใหม่หลังโหลดหน้าเว็บ)",
   browserAgentPortSelected: "เลือกพอร์ตเครื่องพิมพ์แล้ว รอบถัดไประบบจะ reconnect อัตโนมัติ",
   browserAgentPortMissing: "ยังไม่ได้เลือกพอร์ตเครื่องพิมพ์",
   browserAgentReady: "????????????????",
@@ -186,7 +187,7 @@ const text = {
   bleServiceUuid: "Service UUID (ไม่บังคับ)",
   bleCharacteristicUuid: "Characteristic UUID (ไม่บังคับ)",
   bleUuidHint: "เว้นว่างไว้เพื่อให้ระบบลอง UUID ที่พบบ่อยในเครื่องพิมพ์ Bluetooth ทั่วไปโดยอัตโนมัติ ถ้าเชื่อมต่อไม่ติดให้ระบุ UUID ของเครื่องพิมพ์รุ่นนี้ตามคู่มือ",
-  bleAgentSaved: "บันทึกค่า Bluetooth Print Agent แล้ว",
+  bleAgentSaved: "บันทึกค่า Bluetooth Print Agent แล้ว (Secret ใช้ได้ในหน้านี้ ต้องกรอกใหม่หลังโหลดหน้าเว็บ)",
   bleAgentPairHint: "หลังบันทึกและเปิดใช้งาน ให้กลับไปที่หน้าขาย POS แล้วกดปุ่ม \"เชื่อมต่อเครื่องพิมพ์ Bluetooth\" ที่มุมจอเพื่อจับคู่เครื่องพิมพ์ครั้งแรก",
   resetBleAgent: "Reset Bluetooth Agent"
 } as const;
@@ -462,7 +463,7 @@ export function PrintersModule({ lang: _lang = "th" }: { lang?: "th" | "en" }) {
 
   function handleResetBrowserAgent() {
     window.localStorage.removeItem(BROWSER_PRINT_AGENT_ENABLED_KEY);
-    window.localStorage.removeItem(BROWSER_PRINT_AGENT_KEY);
+    clearPrintAgentCredential();
     setBrowserAgentEnabled(false);
     setBrowserAgentSecret("");
     setBrowserAgentStatus(null);
@@ -481,7 +482,7 @@ export function PrintersModule({ lang: _lang = "th" }: { lang?: "th" | "en" }) {
       return;
     }
     window.localStorage.setItem(BROWSER_PRINT_AGENT_ENABLED_KEY, browserAgentEnabled ? "1" : "0");
-    window.localStorage.setItem(BROWSER_PRINT_AGENT_KEY, browserAgentSecret.trim());
+    setPrintAgentCredential(browserAgentSecret);
     window.localStorage.setItem(BROWSER_PRINT_AGENT_BAUD_KEY, String(browserAgentBaudNumber()));
     dispatchBrowserAgentConfig();
     setSubmitSuccess(text.browserAgentSaved);
@@ -514,7 +515,7 @@ export function PrintersModule({ lang: _lang = "th" }: { lang?: "th" | "en" }) {
     if (!browserAgentSecret.trim()) {
       // Bluetooth agent reuses the same Print Agent secret as Browser Print Agent (Web Serial).
     } else {
-      window.localStorage.setItem(BROWSER_PRINT_AGENT_KEY, browserAgentSecret.trim());
+      setPrintAgentCredential(browserAgentSecret);
     }
     dispatchBrowserAgentConfig();
     setSubmitSuccess(text.bleAgentSaved);
@@ -626,7 +627,7 @@ export function PrintersModule({ lang: _lang = "th" }: { lang?: "th" | "en" }) {
 
   useEffect(() => {
     const loadBrowserAgentConfig = () => {
-      setBrowserAgentSecret(window.localStorage.getItem(BROWSER_PRINT_AGENT_KEY)?.trim() ?? "");
+      setBrowserAgentSecret(readPrintAgentCredential());
       setBrowserAgentBaud(window.localStorage.getItem(BROWSER_PRINT_AGENT_BAUD_KEY)?.trim() || "9600");
       setBrowserAgentEnabled(window.localStorage.getItem(BROWSER_PRINT_AGENT_ENABLED_KEY) === "1");
       setBleAgentEnabled(window.localStorage.getItem(BROWSER_PRINT_AGENT_BLUETOOTH_ENABLED_KEY) === "1");
