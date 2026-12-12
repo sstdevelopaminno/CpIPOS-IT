@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { readPrintAgentCredential } from "@/components/printing/browser-print-agent-credential";
+export { BROWSER_PRINT_AGENT_KEY } from "@/components/printing/browser-print-agent-credential";
+import { BROWSER_PRINT_AGENT_KEY } from "@/components/printing/browser-print-agent-credential";
 import {
   bytesForCashDrawer,
   bytesForReceipt,
@@ -14,7 +17,7 @@ import {
 } from "@/components/printing/browser-print-shared";
 
 export const BROWSER_PRINT_AGENT_ENABLED_KEY = "cpi_browser_print_agent_enabled_v1";
-export const BROWSER_PRINT_AGENT_KEY = "cpi_browser_print_agent_key_v1";
+
 export const BROWSER_PRINT_AGENT_BAUD_KEY = "cpi_browser_print_agent_baud_v1";
 export const BROWSER_PRINT_AGENT_STATUS_EVENT = "cpi-browser-print-agent-status";
 export const BROWSER_PRINT_AGENT_CONFIG_EVENT = "cpi-browser-print-agent-config";
@@ -64,7 +67,7 @@ function readConfig() {
   if (typeof window === "undefined") return { enabled: false, agentKey: "", baudRate: 9600 };
   return {
     enabled: readBool(window.localStorage.getItem(BROWSER_PRINT_AGENT_ENABLED_KEY)),
-    agentKey: window.localStorage.getItem(BROWSER_PRINT_AGENT_KEY)?.trim() ?? "",
+    agentKey: readPrintAgentCredential(),
     baudRate: readBaudRate(window.localStorage.getItem(BROWSER_PRINT_AGENT_BAUD_KEY))
   };
 }
