@@ -88,6 +88,9 @@ describe("IT role access controls", () => {
     expect(policy).toContain('role==="it_support"&&current==="it_support"');
     expect(receipt).toContain("await requireItSupport()");
     expect(receipt.indexOf("await requireItSupport()")).toBeLessThan(receipt.indexOf("await verifyCompletedDeletion"));
+    const receiptService = src("src/lib/services/it-admin/tenant-deletion-receipt-service.ts");
+    expect(receiptService.indexOf("assertItSupportAction(admin")).toBeGreaterThan(0);
+    expect(receiptService.indexOf("assertItSupportAction(admin")).toBeLessThan(receiptService.indexOf("admin.supabase.from("));
 
     for (const path of [
       "src/components/it-admin/store-registrations-console.tsx",
