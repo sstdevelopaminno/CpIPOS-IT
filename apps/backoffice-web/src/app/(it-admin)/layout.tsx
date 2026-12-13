@@ -170,6 +170,7 @@ function buildNavigation(lang: Language, role: "it_admin" | "it_support"): AppSh
 
   return [
     { href: "/it-admin", label: text.items.dashboard, group: text.groups.overview, icon: "dashboard" },
+    { href: "/it-admin/server-monitor", label: text.items.serverMonitor, group: text.groups.overview, icon: "server" },
     { href: "/it-admin/tenants", label: text.items.tenants, group: text.groups.customer, icon: "store" },
     { href: "/it-admin/deletion-reviews", label: text.items.deletionReviews, group: text.groups.customer, icon: "incident" },
     { href: "/it-admin/store-registrations", label: text.items.registrations, group: text.groups.customer, icon: "provision" },
@@ -185,7 +186,6 @@ function buildNavigation(lang: Language, role: "it_admin" | "it_support"): AppSh
     { href: "/it-admin/license-issuer", label: text.items.desktopLicense, group: text.groups.commercial, icon: "entitlement" },
     { href: "/it-admin/entitlements", label: text.items.entitlements, group: text.groups.commercial, icon: "entitlement" },
     { href: "/it-admin/monitoring", label: text.items.monitoring, group: text.groups.operations, icon: "monitoring" },
-    { href: "/it-admin/server-monitor", label: text.items.serverMonitor, group: text.groups.operations, icon: "monitoring" },
     { href: "/it-admin/incidents", label: text.items.incidents, group: text.groups.operations, icon: "incident" },
     { href: "/it-admin/audit", label: text.items.audit, group: text.groups.operations, icon: "audit" },
     { href: "/it-admin/news", label: text.items.news, group: text.groups.operations, icon: "broadcast" },
