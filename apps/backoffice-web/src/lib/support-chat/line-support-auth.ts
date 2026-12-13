@@ -81,6 +81,20 @@ function requiredEnv(name: string) {
 }
 
 function sessionSecret() {
+  if (process.env.VERCEL_ENV === "preview" || process.env.NEXT_PUBLIC_VERCEL_ENV === "preview") {
+    const preview = String(process.env.LINE_SUPPORT_PREVIEW_SESSION_SECRET ?? "").trim();
+    const production = String(process.env.LINE_SUPPORT_SESSION_SECRET ?? "").trim();
+    const communicationsRoot = String(process.env.CPIPOS_COMMUNICATIONS_HMAC_SECRET ?? "").trim();
+    if (preview.length < 32 || preview === production || preview === communicationsRoot) {
+      throw new LineSupportError(
+        "line_support_preview_not_configured",
+        "ระบบ LINE Support สำหรับ Preview ยังไม่ได้ตั้งค่า Secret แยก",
+        503
+      );
+    }
+    return preview;
+  }
+
   const explicit = String(process.env.LINE_SUPPORT_SESSION_SECRET ?? "").trim();
   if (explicit) {
     if (explicit.length < 32) {
