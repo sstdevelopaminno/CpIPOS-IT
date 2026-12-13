@@ -5,11 +5,12 @@ import assert from "node:assert/strict";
 import {publishDualStoreHealth} from "../../src/lib/trusted-health-dual-store";
 import {createIndependentHealthAuthority} from "../../src/lib/trusted-health-independent-authority";
 import {healthKeyFingerprint,type Checkpoint} from "../../src/lib/trusted-health-restore-fence";
+import {createHealthRotationProof,verifyHealthRotationProof} from "../../src/lib/trusted-health-rotation-proof";
 import {verifyReachabilityEnvelope} from "../../src/lib/trusted-reachability-envelope";
 async function main(){
  const localName=process.argv[2],externalName=process.argv[3];
  if(!localName||!externalName||!/^cpi-dual-local-[0-9]+-[0-9]+$/.test(localName)||!/^cpi-dual-external-[0-9]+-[0-9]+$/.test(externalName))throw Error("invalid isolated containers");
- type Role="cpi_health_worker"|"cpi_health_checkpoint_reader"|"cpi_checkpoint_publisher"|"cpi_checkpoint_verifier"|"cpi_checkpoint_rotation_admin"|"cpi_health_rotation_admin"|"cpi_health_generation_one";
+ type Role="cpi_health_worker"|"cpi_health_checkpoint_reader"|"cpi_checkpoint_publisher"|"cpi_checkpoint_verifier"|"cpi_checkpoint_rotation_admin"|"cpi_health_rotation_admin"|"cpi_health_generation_one"|"cpi_health_generation_two"|"cpi_checkpoint_generation_two";
  function sql(name:string,statement:string,role?:Role){
   return execFileSync("docker",["exec","-i",name,"psql","-X","-q","-U","postgres","-At","-v","ON_ERROR_STOP=1"],{input:(role?"set session authorization "+role+";\n":"")+statement+";\n",encoding:"utf8",timeout:15000}).trim();
  }
@@ -48,7 +49,8 @@ async function main(){
  assert.equal(await verifier.finalize(await authority.read(),"a".repeat(64),"00000000-0000-0000-0000-000000000000"),false);
  // Real successful commit with lost response; neither restart nor retry clears fence.
  // Exercise fail-closed rotation preparation on the already committed sequence.
- const nextFingerprint=healthKeyFingerprint(generateKeyPairSync("ed25519").publicKey);
+ const nextKeys=generateKeyPairSync("ed25519");
+ const nextFingerprint=healthKeyFingerprint(nextKeys.publicKey);
  const before=await authority.read();
  const freezeArgs=args(before)+","+q(nextFingerprint);
  // A pending attempt blocks rotation; use the actual ambiguous commit below.
@@ -83,6 +85,35 @@ async function main(){
  assert.equal(sql(externalName,"select pending_key_fingerprint from "+prefix+"state"),nextFingerprint);
  assert.throws(()=>sql(localName,"select cpi_health_private.allocate_sequence()","cpi_health_worker"));
  assert.throws(()=>sql(externalName,"select "+prefix+"freeze_for_rotation("+args(pending)+","+q(nextFingerprint)+")","cpi_checkpoint_publisher"));
+ const frozen=await authority.read(),frozenLocal=await localRead("cpi_health_checkpoint_reader");
+ const proof=createHealthRotationProof(frozen,frozenLocal,publicKey,nextKeys.publicKey,privateKey,nextKeys.privateKey,nextFingerprint);
+ assert.ok(proof);
+ assert.ok(verifyHealthRotationProof(proof,frozen,frozenLocal,publicKey,nextKeys.publicKey,nextFingerprint));
+ for(const [name,file] of [[localName,"health-local-generation-two-candidate"],[externalName,"health-checkpoint-generation-two-candidate"]]){
+  execFileSync("docker",["exec",name,"psql","-X","-U","postgres","-v","ON_ERROR_STOP=1","-f","/fixture/"+file+".sql"],{timeout:15000});
+ }
+ const stageArgs=[q(fingerprint),q(nextFingerprint),n(frozen.committedThrough),q(frozen.envelopeDigest)].join(",");
+ const enableArgs=[q(nextFingerprint),n(frozen.committedThrough),q(frozen.envelopeDigest)].join(",");
+ assert.equal(sql(externalName,"select "+prefix+"stage_generation_two("+stageArgs+")","cpi_checkpoint_rotation_admin"),"t");
+ assert.equal((await authority.read()).enabled,false);
+ assert.equal(sql(localName,"select cpi_health_private.allocate_generation(2,3) is null","cpi_health_generation_two"),"t");
+ // Simulated interruption after external staging: persist both sides disabled across restart.
+ execFileSync("docker",["restart",externalName],{timeout:30000});
+ for(let i=0;i<60;i++){try{execFileSync("docker",["exec",externalName,"pg_isready","-U","postgres"],{stdio:"ignore",timeout:2000});break;}catch{await new Promise(resolve=>setTimeout(resolve,1000));}}
+ assert.equal((await authority.read()).generation,2);
+ assert.equal((await authority.read()).enabled,false);
+ assert.equal(sql(localName,"select cpi_health_private.stage_generation_two("+q(nextFingerprint)+",3)","cpi_health_rotation_admin"),"t");
+ assert.equal(sql(localName,"select cpi_health_private.allocate_generation(2,3) is null","cpi_health_generation_two"),"t");
+ assert.equal(sql(localName,"select cpi_health_private.enable_generation_two("+q(nextFingerprint)+",3)","cpi_health_rotation_admin"),"t");
+ assert.equal(sql(externalName,"select "+prefix+"enable_generation_two("+enableArgs+")","cpi_checkpoint_rotation_admin"),"t");
+ assert.equal((await authority.read()).generation,2);
+ assert.equal((await authority.read()).committedThrough,3);
+ assert.equal((await authority.read()).envelopeDigest,frozen.envelopeDigest);
+ assert.equal((await authority.read()).keyFingerprint,nextFingerprint);
+ assert.equal(verifyReachabilityEnvelope((await localRead("cpi_health_checkpoint_reader")).latestEnvelope,publicKey,2)?.sequence,3);
+ assert.throws(()=>sql(localName,"select cpi_health_private.allocate_generation(2,3)","cpi_health_generation_one"));
+ assert.throws(()=>sql(externalName,"select "+prefix+"begin_attempt(2,"+q(nextFingerprint)+",3,"+q(frozen.envelopeDigest)+")","cpi_checkpoint_publisher"));
+ console.log("Generation two staged and enabled with preserved historical anchor in fixture");
  console.log("Two isolated PG17 stores: rotation preparation, frozen writes, retained high-water mark passed");
  console.log("Two isolated PG17 stores: signed evidence, restricted authority, and durable ambiguous commit fence passed");
 }
