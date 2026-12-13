@@ -1,5 +1,6 @@
 // Trusted main-only remote Git deployment; never execute candidate code on the credential-bearing runner.
 import { pathToFileURL } from "node:url";
+import { writeFile } from "node:fs/promises";
 import { EXPECTED, validateTarget } from "./verify-it-vercel-target.mjs";
 const REPO = EXPECTED.org + "/" + EXPECTED.repo;
 const REQUIRED = ["CI IT Admin Web", "CPI Security Gate"];
@@ -55,7 +56,14 @@ export async function run(env=process.env) {
   for(let i=0;i<60;i++){
     const d=await vc("/v13/deployments/"+created.id+"?withGitRepoInfo=true");
     const verified=validateDeployment(d,sha);
-    if(verified.state==="READY"){console.log(JSON.stringify(verified));return;}
+    if(verified.state==="READY"){
+      if(d.id!==created.id || d.meta?.cpiPreviewPr!==number || d.meta?.cpiExactHead!==sha) throw Error("Deployment evidence metadata mismatch");
+      if(await readCandidate()!==ref) throw Error("Candidate changed before evidence");
+      const evidence={schema:1,prNumber:Number(number),headSha:sha,baseSha:env.GITHUB_SHA,runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT,projectId:EXPECTED.projectId,deploymentId:verified.id,url:verified.url,state:verified.state};
+      if(!/^[a-f0-9]{40}$/.test(evidence.baseSha||"") || !/^[1-9][0-9]*$/.test(evidence.runId||"") || !/^[1-9][0-9]*$/.test(evidence.runAttempt||""))throw Error("Missing trusted run identity");
+      await writeFile("cpi-protected-preview-evidence.json",JSON.stringify(evidence),{flag:"wx",mode:0o600});
+      console.log(JSON.stringify(verified));return;
+    }
     if(["ERROR","CANCELED","BLOCKED"].includes(verified.state)) throw Error("Preview "+verified.state);
     await new Promise(resolve=>setTimeout(resolve,5000));
   }
