@@ -1,0 +1,12 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {validateCandidate,validateProtection,validateDeployment,run} from "./create-it-protected-preview.mjs";
+import {EXPECTED} from "./verify-it-vercel-target.mjs";
+const sha="a".repeat(40), main="b".repeat(40), repo=EXPECTED.org+"/"+EXPECTED.repo;
+const pr={number:252,state:"open",draft:false,mergeable:true,head:{sha,ref:"fix/preview",repo:{full_name:repo}},base:{sha:main,ref:"main",repo:{full_name:repo}}};
+const runs=["CI IT Admin Web","CPI Security Gate"].map((name,id)=>({name,id,event:"pull_request",head_sha:sha,status:"completed",conclusion:"success",pull_requests:[{number:252}]}));
+test("exact head and required checks",()=>{assert.equal(validateCandidate(pr,"252",sha,runs,main),"fix/preview");assert.throws(()=>validateCandidate(pr,"252","c".repeat(40),runs,main));assert.throws(()=>validateCandidate(pr,"252",sha,runs.slice(0,1),main));assert.throws(()=>validateCandidate(pr,"252",sha,[...runs,{...runs[0],id:9,conclusion:"failure"}],main));});
+test("reject forks, production branch, closed or stale candidates",()=>{for(const change of [{state:"closed"},{draft:true},{head:{...pr.head,ref:"main"}},{head:{...pr.head,repo:{full_name:"other/repo"}}},{mergeable:false}])assert.throws(()=>validateCandidate({...pr,...change},"252",sha,runs,main));assert.throws(()=>validateCandidate(pr,"252",sha,runs,"c".repeat(40)));});
+test("preview authentication fail closed",()=>{validateProtection({ssoProtection:{deploymentType:"all"}});assert.throws(()=>validateProtection({}));assert.throws(()=>validateProtection({ssoProtection:{deploymentType:"production"}}));});
+test("reject production deployment, wrong project, sha or URL",()=>{const d={projectId:EXPECTED.projectId,target:null,gitSource:{sha},id:"dpl_fixture",url:"cpipos-fixture.vercel.app",readyState:"READY"};assert.equal(validateDeployment(d,sha).state,"READY");for(const change of [{target:"production"},{projectId:"wrong"},{gitSource:{sha:main}},{url:"example.org"},{alias:[EXPECTED.domain]}])assert.throws(()=>validateDeployment({...d,...change},sha));});
+test("reject untrusted execution and missing isolation before any network call",async()=>{await assert.rejects(run({}),/Trusted main/);await assert.rejects(run({GITHUB_REPOSITORY:repo,GITHUB_REF:"refs/heads/main",GITHUB_EVENT_NAME:"workflow_dispatch",CPI_PR_NUMBER:"252",CPI_CANDIDATE_SHA:sha}),/attest/);});
