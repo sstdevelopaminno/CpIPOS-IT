@@ -9,7 +9,7 @@ async function main(){
  const name=process.argv[2];
  if(!name||!/^cpi-signed-fixture-[0-9]+-[0-9]+$/.test(name))throw Error("invalid isolated fixture container");
  function sql(statement:string,worker=false){
-  return execFileSync("docker",["exec","-i",name,"psql","-X","-q","-U","postgres","-At","-v","ON_ERROR_STOP=1"],{input:(worker?"set role cpi_health_worker;\n":"")+statement+";\n",encoding:"utf8",timeout:15000}).trim();
+  return execFileSync("docker",["exec","-i",name,"psql","-X","-q","-U","postgres","-At","-v","ON_ERROR_STOP=1"],{input:(worker?"set session authorization cpi_health_worker;\n":"")+statement+";\n",encoding:"utf8",timeout:15000}).trim();
  }
  const {privateKey,publicKey}=generateKeyPairSync("ed25519");
  const store:TrustedEvidenceStore={

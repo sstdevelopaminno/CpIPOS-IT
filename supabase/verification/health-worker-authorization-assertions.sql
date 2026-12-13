@@ -11,9 +11,11 @@ begin
  if not has_function_privilege('cpi_health_worker','cpi_health_private.allocate_sequence()','EXECUTE') or not has_function_privilege('cpi_health_worker','cpi_health_private.persist_verified_envelope(bigint,jsonb)','EXECUTE') then raise exception 'missing capability'; end if;
 end
 $$;
-set role cpi_health_worker;
+set session authorization cpi_health_worker;
+-- Check both identities: SET ROLE alone retains the original superuser authority.
 do $$
 begin
+ if session_user <> 'cpi_health_worker' or current_user <> 'cpi_health_worker' then raise exception 'wrong fixture identity'; end if;
  begin perform * from cpi_health_private.replay_state; raise exception 'unexpected read'; exception when insufficient_privilege then null; end;
  begin update cpi_health_private.replay_state set accepted=0; raise exception 'unexpected update'; exception when insufficient_privilege then null; end;
  begin delete from cpi_health_private.replay_state; raise exception 'unexpected delete'; exception when insufficient_privilege then null; end;
@@ -21,4 +23,4 @@ begin
  begin execute 'set role cpi_health_store_owner'; raise exception 'unexpected owner access'; exception when insufficient_privilege then null; end;
 end
 $$;
-reset role;
+reset session authorization;
