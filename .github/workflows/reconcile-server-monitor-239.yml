@@ -1,0 +1,114 @@
+name: IT Server Monitor 239 isolated reconciliation
+on:
+  push:
+    branches: [audit/server-monitor-239-reconciliation]
+    paths: ['.github/workflows/reconcile-server-monitor-239.yml']
+permissions:
+  contents: write
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/audit/server-monitor-239-reconciliation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Reconcile exact reviewed conflict inventory on separate branch only
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=027e9ed4ce6d935aef78fb76c05c9b9afacf5cf2
+          candidate=28025d6574ab61d828ddc144a3039219b6d67a10
+          target=integration/server-monitor-239-main-027e9ed
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$base"
+          test "$(git ls-remote origin refs/heads/feature/it-server-monitor-status-20261208 | cut -f1)" = "$candidate"
+          test -z "$(git ls-remote origin refs/heads/$target)"
+          git checkout --detach "$base"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          set +e
+          git -c core.hooksPath=/dev/null merge --no-commit --no-ff "$candidate"
+          rc=$?
+          set -e
+          test "$rc" = 1
+          python3 - <<'PY'
+          import subprocess as s
+          from pathlib import Path
+          root='apps/backoffice-web/'
+          names=['public/sw.js','src/app/api/it-admin/v1/tenants/[tenantId]/control/route.ts','src/app/api/it-admin/v1/tenants/[tenantId]/deletion-receipt/route.ts','src/components/it-admin/support-mail-console.tsx','src/components/it-admin/tenant-control-center.tsx','src/lib/env.ts','src/lib/services/it-admin/tenant-deletion-receipt-service.ts','src/lib/tenant-control-policy.ts','tests/integration/it-role-access-control.contract.test.ts','tests/integration/it-tenant-deletion-full-disconnect.contract.test.ts','tests/unit/tenant-deletion-receipt.contract.test.ts']
+          actual=s.check_output(['git','diff','--name-only','--diff-filter=U'],text=True).splitlines()
+          assert set(actual)=={root+n for n in names}
+          def get(ref,n):
+              return s.check_output(['git','show',ref+':'+root+n],text=True)
+          def put(n,v):
+              Path(root+n).write_text(v)
+          def replace(v,a,b):
+              assert v.count(a)==1, a
+              return v.replace(a,b)
+          # Preserve main versions of all conflicted files, then apply reviewed narrow improvements.
+          for n in names: put(n,get('HEAD',n))
+          for n in ['public/sw.js','src/components/it-admin/support-mail-console.tsx']:
+              old=get('HEAD',n); new=get('MERGE_HEAD',n)
+              if n=='public/sw.js':
+                  old=replace(old,'const CACHE_NAME = "cpipos-it-shell-v7";','const CACHE_NAME = "cpipos-it-shell-v8";')
+                  a='  if (event.origin !== self.location.origin) return;'
+                  b='  if (event.origin !== self.location.origin || !event.source || event.source.type !== "window") return;\n  try { if (new URL(event.source.url).origin !== self.location.origin) return; } catch { return; }'
+                  old=replace(old,a,b)
+                  a='  const target = new URL(event.notification.data?.url || "/", self.location.origin).href;'
+                  b='  let target = self.location.origin + "/";\n  try {\n    const url = new URL(event.notification.data?.url || "/", self.location.origin);\n    if (url.origin === self.location.origin && !url.username && !url.password) target = url.href;\n  } catch { /* invalid navigation falls back to home */ }'
+                  old=replace(old,a,b)
+              else:
+                  start='function senderLabel(raw: string) {'
+                  end='\nfunction senderAddress('
+                  # Replace only senderLabel function, retain all surrounding main code.
+                  import re
+                  pattern=r'function senderLabel\(raw: string\) \{[\s\S]*?\n\}'
+                  match=re.search(pattern,new)
+                  assert match and len(re.findall(pattern,old))==1
+                  old=re.sub(pattern,lambda _:match.group(0),old,count=1)
+              put(n,old)
+          n=names[2]
+          put(n,get('MERGE_HEAD',n))
+          n=names[4]
+          v=get('HEAD',n)
+          v=replace(v,'/deletion-receipt?store_code=${encodeURIComponent(storeCode.trim())}', '/deletion-receipt')
+          v=replace(v,'{ method: "GET", credentials: "include", cache: "no-store" }\n    );','{ method: "POST", credentials: "include", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ store_code: storeCode.trim() }) }\n    );')
+          put(n,v)
+          n=names[8]
+          v=get('HEAD',n)
+          a='    expect(receipt.indexOf("await requireItSupport()")).toBeLessThan(receipt.indexOf("await verifyCompletedDeletion"));'
+          v=replace(v,a,a+'\n    const receiptService = src("src/lib/services/it-admin/tenant-deletion-receipt-service.ts");\n    expect(receiptService.indexOf("assertItSupportAction(admin")).toBeGreaterThan(0);\n    expect(receiptService.indexOf("assertItSupportAction(admin")).toBeLessThan(receiptService.indexOf("admin.supabase.from("));')
+          put(n,v)
+          n=names[10]
+          v=get('HEAD',n)
+          a="    expect(receiptRoute.indexOf('await requireItSupport()')).toBeLessThan(receiptRoute.indexOf('await verifyCompletedDeletion'));"
+          v=replace(v,a,a+'''
+              expect(receiptService.indexOf("assertItSupportAction(admin")).toBeLessThan(receiptService.indexOf("admin.supabase.from("));
+              expect(receiptRoute).toContain("export async function POST");
+              expect(receiptRoute).toContain("readBoundedJson<unknown>(req, 1024)");
+              expect(receiptRoute).toContain("failClosedOnBackendError: true");
+              expect(receiptRoute).toContain('"private, no-store"');
+              expect(receiptRoute).not.toContain("searchParams");
+              expect(receiptRoute.indexOf("await requireItSupport()")).toBeLessThan(receiptRoute.indexOf("await enforceRateLimit("));
+              expect(receiptRoute.indexOf("await enforceRateLimit(")).toBeLessThan(receiptRoute.indexOf("await verifyCompletedDeletion("));''')
+          a="    expect(tenantControl).toContain('/deletion-receipt?store_code=');\n    expect(tenantControl).toContain('method: \"GET\"');"
+          b="""    const client = tenantControl.slice(tenantControl.indexOf("async function verifyTenantDeletionReceipt("), tenantControl.indexOf("export function TenantControlCenter("));
+              expect(client).toContain('/deletion-receipt`');
+              expect(client).not.toContain('?store_code=');
+              expect(client).toContain('method: "POST"');
+              expect(client).toContain('body: JSON.stringify({ store_code: storeCode.trim() })');"""
+          v=replace(v,a,b)
+          put(n,v)
+          for n in names: s.check_call(['git','add','--',root+n])
+          PY
+          test -z "$(git ls-files -u)"
+          git diff --cached --check
+          # Keep current scanner/rules/guard and deployment configuration byte-identical.
+          git diff --cached --exit-code -- .github/security .github/workflows/cpi-security-gate.yml apps/backoffice-web/src/lib/it-admin-guard.ts apps/backoffice-web/src/lib/tenant-data-router.ts apps/backoffice-web/vercel.json
+          git diff --cached --stat
+          git -c core.hooksPath=/dev/null commit -m 'merge: reconcile IT Server Monitor #239 with main 027e9ed'
+          test "$(git rev-parse HEAD^1)" = "$base"
+          test "$(git rev-parse HEAD^2)" = "$candidate"
+          git push origin HEAD:refs/heads/$target
+          git rev-parse HEAD
