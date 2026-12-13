@@ -125,3 +125,29 @@ jobs:
           docker restart "$name" >/dev/null
           ready
           test "$(sql -Atc "select accepted=2 and latest_envelope#>>'{payload,sequence}'='2' from cpi_health_private.replay_state")" = t
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Run isolated real Ed25519 to PG17 publisher fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="cpi-signed-fixture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tmp="$(mktemp -d)"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+          for i in {1..60}; do
+            if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$name" pg_isready -U postgres
+          for f in health-replay-fixture health-replay-store-candidate health-evidence-persistence-candidate; do
+            docker exec "$name" psql -X -U postgres -v ON_ERROR_STOP=1 -f "/fixture/$f.sql"
+          done
+          mkdir -p "$tmp/src/lib" "$tmp/tests/integration"
+          echo '{"type":"module"}' > "$tmp/package.json"
+          for f in protected-health-evidence trusted-reachability-envelope trusted-health-publisher; do
+            sed -E 's@(from "\./[a-z-]+)"@\1.ts"@g' "apps/backoffice-web/src/lib/$f.ts" > "$tmp/src/lib/$f.ts"
+          done
+          sed -E 's@(from "\.\./\.\./src/lib/[a-z-]+)"@\1.ts"@g' apps/backoffice-web/tests/integration/trusted-publisher-postgres.fixture.ts > "$tmp/tests/integration/trusted-publisher-postgres.fixture.ts"
+          node --experimental-strip-types "$tmp/tests/integration/trusted-publisher-postgres.fixture.ts" "$name"
