@@ -1,0 +1,21 @@
+name: IT protected acceptance governance audit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  deployments: read
+jobs:
+  audit:
+    if: github.repository == 'sstdevelopaminno/CpIPOS-IT' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify environment governance without secret access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/deployment/preview-governance-audit.mjs
