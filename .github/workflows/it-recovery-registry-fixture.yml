@@ -7,7 +7,7 @@ permissions:
 jobs:
   postgres17:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -233,3 +233,32 @@ jobs:
           test "$(sql -qAtc "set session authorization cpi_checkpoint_verifier; select cpi_checkpoint_private.read_checkpoint()->>'committedThrough'")" = 2
           if sql -c "set session authorization cpi_checkpoint_publisher; select cpi_checkpoint_private.finalize(1,repeat('a',64),3,repeat('c',64),repeat('d',64),gen_random_uuid())"; then echo 'publisher unexpectedly finalized'; exit 1; fi
           if sql -c "set session authorization cpi_checkpoint_verifier; select cpi_checkpoint_private.begin_attempt(1,repeat('a',64),2,repeat('c',64))"; then echo 'verifier unexpectedly acquired attempt'; exit 1; fi
+      - name: Run two isolated PG17 signed evidence and authority E2E
+        shell: bash
+        run: |
+          set -euo pipefail
+          local_name="cpi-dual-local-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          external_name="cpi-dual-external-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tmp="$(mktemp -d)"
+          trap 'docker rm -f "$local_name" "$external_name" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          for name in "$local_name" "$external_name"; do
+            docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+            for i in {1..60}; do
+              if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+              sleep 1
+            done
+            docker exec "$name" pg_isready -U postgres
+          done
+          for f in health-replay-fixture health-replay-store-candidate health-evidence-persistence-candidate health-worker-authorization-candidate health-checkpoint-reader-candidate; do
+            docker exec "$local_name" psql -X -U postgres -v ON_ERROR_STOP=1 -f "/fixture/$f.sql"
+          done
+          for f in health-replay-fixture health-external-checkpoint-candidate health-checkpoint-attempt-fence-candidate health-checkpoint-authority-candidate; do
+            docker exec "$external_name" psql -X -U postgres -v ON_ERROR_STOP=1 -f "/fixture/$f.sql"
+          done
+          mkdir -p "$tmp/src/lib" "$tmp/tests/integration"
+          echo '{"type":"module"}' > "$tmp/package.json"
+          for f in protected-health-evidence trusted-reachability-envelope trusted-health-restore-fence trusted-health-dual-store trusted-health-independent-authority; do
+            sed -E 's@(from "\./[a-z-]+)"@\1.ts"@g' "apps/backoffice-web/src/lib/$f.ts" > "$tmp/src/lib/$f.ts"
+          done
+          sed -E 's@(from "\.\./\.\./src/lib/[a-z-]+)"@\1.ts"@g' apps/backoffice-web/tests/integration/trusted-health-dual-postgres.fixture.ts > "$tmp/tests/integration/trusted-health-dual-postgres.fixture.ts"
+          node --experimental-strip-types "$tmp/tests/integration/trusted-health-dual-postgres.fixture.ts" "$local_name" "$external_name"
