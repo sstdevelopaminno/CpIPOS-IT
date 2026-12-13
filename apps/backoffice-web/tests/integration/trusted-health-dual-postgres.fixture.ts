@@ -9,7 +9,7 @@ import {verifyReachabilityEnvelope} from "../../src/lib/trusted-reachability-env
 async function main(){
  const localName=process.argv[2],externalName=process.argv[3];
  if(!localName||!externalName||!/^cpi-dual-local-[0-9]+-[0-9]+$/.test(localName)||!/^cpi-dual-external-[0-9]+-[0-9]+$/.test(externalName))throw Error("invalid isolated containers");
- type Role="cpi_health_worker"|"cpi_health_checkpoint_reader"|"cpi_checkpoint_publisher"|"cpi_checkpoint_verifier";
+ type Role="cpi_health_worker"|"cpi_health_checkpoint_reader"|"cpi_checkpoint_publisher"|"cpi_checkpoint_verifier"|"cpi_checkpoint_rotation_admin"|"cpi_health_rotation_admin"|"cpi_health_generation_one";
  function sql(name:string,statement:string,role?:Role){
   return execFileSync("docker",["exec","-i",name,"psql","-X","-q","-U","postgres","-At","-v","ON_ERROR_STOP=1"],{input:(role?"set session authorization "+role+";\n":"")+statement+";\n",encoding:"utf8",timeout:15000}).trim();
  }
@@ -47,6 +47,11 @@ async function main(){
  assert.ok(!JSON.stringify(evidence).includes("fixture-private"));
  assert.equal(await verifier.finalize(await authority.read(),"a".repeat(64),"00000000-0000-0000-0000-000000000000"),false);
  // Real successful commit with lost response; neither restart nor retry clears fence.
+ // Exercise fail-closed rotation preparation on the already committed sequence.
+ const nextFingerprint=healthKeyFingerprint(generateKeyPairSync("ed25519").publicKey);
+ const before=await authority.read();
+ const freezeArgs=args(before)+","+q(nextFingerprint);
+ // A pending attempt blocks rotation; use the actual ambiguous commit below.
  const ambiguous={...deps,authority:{...authority,async finalize(cp:Checkpoint,digest:string,attempt:string){assert.equal(await verifier.finalize(cp,digest,attempt),true);throw Error("simulated lost response");}}};
  assert.deepEqual(await publishDualStoreHealth(ambiguous),{status:"not_confirmed"});
  assert.equal((await authority.read()).committedThrough,3);
@@ -55,6 +60,30 @@ async function main(){
  assert.deepEqual(await publishDualStoreHealth(deps),{status:"not_confirmed"});
  assert.equal((await localRead("cpi_health_checkpoint_reader")).accepted,3);
  assert.equal((await authority.read()).committedThrough,3);
+ // Install follow-on candidates only after the original E2E assertions.
+ for(const [name,file] of [[localName,"health-local-generation-fence-candidate"],[externalName,"health-checkpoint-rotation-candidate"]]){
+  execFileSync("docker",["exec",name,"psql","-X","-U","postgres","-v","ON_ERROR_STOP=1","-f","/fixture/"+file+".sql"],{timeout:15000});
+ }
+ assert.equal(sql(externalName,"select "+prefix+"freeze_for_rotation("+args(await authority.read())+","+q(nextFingerprint)+")","cpi_checkpoint_rotation_admin"),"f");
+ // Explicit fixture-only reconciliation: prove committed evidence before releasing the known attempt.
+ const pending=await authority.read();
+ const attempt=sql(externalName,"select attempt from "+prefix+"state");
+ assert.equal(await verifier.acknowledgeAttempt(attempt,pending),true);
+ // Owner-only fixture activation of generation one; the candidate defaults to disabled.
+ sql(localName,"update cpi_health_private.replay_state set writes_enabled=true");
+ assert.equal(sql(externalName,"select "+prefix+"freeze_for_rotation("+freezeArgs+")","cpi_checkpoint_rotation_admin"),"f");
+ assert.equal(sql(externalName,"select "+prefix+"freeze_for_rotation("+args(pending)+","+q(nextFingerprint)+")","cpi_checkpoint_rotation_admin"),"t");
+ assert.equal(sql(localName,"select cpi_health_private.freeze_generation(1,3)","cpi_health_rotation_admin"),"t");
+ assert.equal(sql(localName,"select cpi_health_private.allocate_generation(1,3) is null","cpi_health_generation_one"),"t");
+ assert.equal(sql(localName,"select cpi_health_private.allocate_generation(2,3) is null","cpi_health_generation_one"),"t");
+ assert.equal((await authority.read()).enabled,false);
+ assert.equal((await authority.read()).committedThrough,3);
+ assert.equal((await authority.read()).keyFingerprint,fingerprint);
+ assert.equal((await localRead("cpi_health_checkpoint_reader")).accepted,3);
+ assert.equal(sql(externalName,"select pending_key_fingerprint from "+prefix+"state"),nextFingerprint);
+ assert.throws(()=>sql(localName,"select cpi_health_private.allocate_sequence()","cpi_health_worker"));
+ assert.throws(()=>sql(externalName,"select "+prefix+"freeze_for_rotation("+args(pending)+","+q(nextFingerprint)+")","cpi_checkpoint_publisher"));
+ console.log("Two isolated PG17 stores: rotation preparation, frozen writes, retained high-water mark passed");
  console.log("Two isolated PG17 stores: signed evidence, restricted authority, and durable ambiguous commit fence passed");
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
