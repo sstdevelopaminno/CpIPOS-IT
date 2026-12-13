@@ -98,3 +98,16 @@ export function parseAlertRegistry(raw:unknown):AlertRegistry|null {
 export function collectorFresh(registry:AlertRegistry,observedAt:number):boolean {
  return registry.providers.every(p=>p.checkedAt!==null&&Date.parse(p.checkedAt)<=observedAt+30_000&&observedAt-Date.parse(p.checkedAt)<=900_000&&p.complete&&p.level!=="unknown");
 }
+
+/** Configured Free quota comparison, not live disk/billing capacity. */
+export function quotaComparison(bytes: number, quota: number, clusterBytes: number | null | undefined, verifiedPlan: string | null | undefined) {
+  if (!Number.isFinite(bytes) || bytes <= 0 || !Number.isFinite(quota) || quota <= 0 || (verifiedPlan && verifiedPlan !== "free")) return null;
+  return { percent: bytes / quota * 100, remaining: Math.max(0, quota - bytes), estimate: clusterBytes == null || verifiedPlan !== "free" };
+}
+
+/** Keep health unknown for estimates; separately surface reference-quota threshold warnings. */
+export function quotaPresentation(comparison: ReturnType<typeof quotaComparison>, readOnly: boolean | null | undefined) {
+  const level = capacityRisk(comparison?.estimate ? null : comparison?.percent ?? null, readOnly);
+  const estimateWarning = comparison?.estimate && comparison.percent >= 90 ? capacityLevel(comparison.percent) : null;
+  return { level, estimateWarning };
+}

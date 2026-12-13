@@ -20,7 +20,7 @@ export function validateProtection(project) {
 }
 export function validateDeployment(d, sha) {
   if (d.projectId!==EXPECTED.projectId || ![null,undefined,"preview"].includes(d.target) || d.gitSource?.sha!==sha || !/^dpl_[A-Za-z0-9]+$/.test(d.id||"") || !/^[a-z0-9-]+\.vercel\.app$/.test(d.url||"")) throw Error("Deployment identity mismatch");
-  if ((d.alias||[]).includes(EXPECTED.domain)) throw Error("Production alias detected");
+  if (d.alias!==undefined && (!Array.isArray(d.alias)||d.alias.some(a=>typeof a!=="string"||!a.endsWith(".vercel.app")))) throw Error("Production or custom alias detected");
   return {id:d.id,url:"https://"+d.url,state:d.readyState||d.state||"UNKNOWN",sha};
 }
 async function request(origin,path,token,method="GET",body) {
@@ -33,12 +33,14 @@ export async function run(env=process.env) {
   if(env.GITHUB_REPOSITORY!==REPO || env.GITHUB_REF!=="refs/heads/main" || env.GITHUB_EVENT_NAME!=="workflow_dispatch") throw Error("Trusted main dispatch required");
   if(!/^[1-9][0-9]{0,7}$/.test(number||"") || !/^[a-f0-9]{40}$/.test(sha||"")) throw Error("Invalid PR or SHA");
   if(env.CPI_PREVIEW_ATTESTATION!=="ISOLATED_PREVIEW_REVIEWED" || env.CPI_PREVIEW_ISOLATION_VERIFIED!=="true") throw Error("Owner must attest reviewed candidate and separately isolated preview configuration");
+  if(!/^[a-f0-9]{40}$/.test(env.GITHUB_SHA||"") || !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID||"") || !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ATTEMPT||""))throw Error("Missing trusted run identity");
   if(!env.GH_TOKEN || !env.VERCEL_TOKEN) throw Error("Missing protected credential");
   const gh=(p)=>request("https://api.github.com","/repos/"+REPO+p,env.GH_TOKEN);
   const vc=(p,m,b)=>request("https://api.vercel.com",p+(p.includes("?")?"&":"?")+"teamId="+EXPECTED.teamId,env.VERCEL_TOKEN,m,b);
   const readCandidate=async()=>{
     const pr=await gh("/pulls/"+number);
     const main=await gh("/git/ref/heads/main");
+    if(main.object?.sha!==env.GITHUB_SHA)throw Error("Trusted main changed");
     const result=await gh("/actions/runs?event=pull_request&head_sha="+sha+"&per_page=100");
     if(result.total_count>100) throw Error("Too many runs; manual inspection required");
     return validateCandidate(pr,number,sha,result.workflow_runs,main.object.sha);

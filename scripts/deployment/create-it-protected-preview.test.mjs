@@ -44,5 +44,9 @@ test("remote preview polling requests Git metadata and verifies exact SHA withou
     assert.deepEqual(evidence,{schema:1,prNumber:252,headSha:sha,baseSha:main,runId:"42",runAttempt:"1",projectId:EXPECTED.projectId,deploymentId:"dpl_fixture",url:"https://cpipos-fixture.vercel.app",state:"READY"});
     assert.equal(calls.filter(c=>c.method==="POST").length,1);
     assert.equal(calls.filter(c=>c.u.pathname==="/v13/deployments/dpl_fixture").length,1);
+    const context={GITHUB_SHA:"c".repeat(40),GITHUB_RUN_ID:"42",GITHUB_RUN_ATTEMPT:"1",GITHUB_REPOSITORY:repo,GITHUB_REF:"refs/heads/main",GITHUB_EVENT_NAME:"workflow_dispatch",CPI_PR_NUMBER:"252",CPI_CANDIDATE_SHA:sha,CPI_PREVIEW_ATTESTATION:"ISOLATED_PREVIEW_REVIEWED",CPI_PREVIEW_ISOLATION_VERIFIED:"true",GH_TOKEN:"fixture-only",VERCEL_TOKEN:"fixture-only"};
+    await assert.rejects(run(context),/Trusted main changed/);
+    await assert.rejects(run({...context,GITHUB_RUN_ID:""}),/Missing trusted run identity/);
+    assert.equal(calls.filter(c=>c.method==="POST").length,1);
   }finally{globalThis.fetch=original;}
 });
