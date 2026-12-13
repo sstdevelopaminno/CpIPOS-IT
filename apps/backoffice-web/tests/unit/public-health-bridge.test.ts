@@ -8,8 +8,18 @@ describe("public health evidence bridge",()=>{
  });
  it("requires synchronized observations and excludes conflicting samples",()=>{
   expect(buildPublicDatabaseHealth([row("primary","operational"),row("communications","operational",now-60000)],now).state).toBe("unknown");
-  expect(validateAvailabilityEvidence([row("primary","operational"),row("primary","outage")],now)).toEqual([]);
+  expect(validateAvailabilityEvidence([row("primary","operational"),row("primary","outage")],now)).toEqual([{service:"primary",observedAt:now,state:"unknown"}]);
   expect(buildPublicDatabaseHealth([row("primary","operational",now-60000),row("communications","operational",now-60000),row("primary","operational")],now).state).toBe("unknown");
+ });
+ it("never falls back to older green after a wholly conflicting newest slot",()=>{
+  const result=buildPublicDatabaseHealth([row("primary","operational",now-60000),row("communications","operational",now-60000),row("primary","operational"),row("primary","outage")],now);
+  expect(result.state).toBe("unknown");expect(result.observedAt).toBeNull();
+ });
+ it("requires both known synchronized database states for historical coverage even with known degradation",()=>{
+  const result=buildPublicDatabaseHealth([row("primary","degraded"),row("primary","outage",now-60000)],now);
+  expect(result.state).toBe("degraded");expect(result.days.at(-1)?.verifiedSamples).toBe(0);expect(result.days.at(-1)?.sampleSuccessPercent).toBeNull();
+  const complete=buildPublicDatabaseHealth([row("primary","degraded"),row("communications","operational")],now);
+  expect(complete.days.at(-1)?.verifiedSamples).toBe(1);
  });
  it("aggregates explicit availability signals",()=>{
   expect(aggregateDatabaseStates(["operational","operational"])).toBe("operational");

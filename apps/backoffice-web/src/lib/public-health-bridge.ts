@@ -25,7 +25,7 @@ export function validateAvailabilityEvidence(raw:unknown,now:number):Evidence[] 
   if(existing&&existing.state!==projected.state)conflicts.add(key);
   rows.set(key,projected);
  }
- return [...rows.entries()].filter(([key])=>!conflicts.has(key)).map(([,value])=>value);
+ return [...rows.entries()].map(([key,value])=>conflicts.has(key)?{...value,state:"unknown" as const}:value);
 }
 export function aggregateDatabaseStates(states:readonly HealthState[]):HealthState{
  if(states.length!==DATABASE_SERVICES.length)return "unknown";
@@ -56,7 +56,9 @@ export function buildPublicDatabaseHealth(raw:unknown,now=Date.now()){
   const expected=Math.max(0,(end-start)/MINUTE);
   for(let stamp=start;stamp<end;stamp+=MINUTE){
    const state=at(stamp);
-   if(state!=="unknown"){observed++;if(state==="operational")operational++;}
+   const slot=slots.get(stamp);
+   const complete=DATABASE_SERVICES.every(service=>slot?.has(service)&&slot.get(service)!=="unknown");
+   if(complete){observed++;if(state==="operational")operational++;}
   }
   // This is sample success, not continuous time-based SLA. Do not compute a percentage for gaps.
   return {day:new Date(start+7*60*MINUTE).toISOString().slice(0,10),expectedSamples:expected,verifiedSamples:observed,operationalSamples:operational,sampleSuccessPercent:expected>0&&observed===expected?Math.round(operational/expected*10000)/100:null};
