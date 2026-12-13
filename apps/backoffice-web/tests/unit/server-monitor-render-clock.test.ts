@@ -9,7 +9,8 @@ describe("resource history render purity",()=>{
     expect(resource).toContain("Date.parse(p.at)-cutoff");
     expect(code).toContain("setObservedAt(Date.now())");
     expect(code).toContain("quotaComparison(d.database_bytes,d.quota_bytes,d.resources?.cluster_bytes,verifiedPlan)");
-    expect(code).toContain("capacityRisk(comparison?.estimate ? null : percent,d?.resources?.read_only)");
+    expect(code).toContain("quotaPresentation(comparison,d?.resources?.read_only)");
+    expect(code).toContain("estimateWarning && <p role=\"status\">");
     expect(code).toContain("isFreshReading(source.data?.checked_at, observedAt)");
   });
 });
