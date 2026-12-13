@@ -72,6 +72,12 @@ export function readEnv(name: string): string | undefined {
     if (aliased) return aliased;
   }
 
+  // Preview must not inherit the baked-in production connection defaults.
+  // The public marker is also needed when this helper runs in a browser bundle.
+  if (process.env.VERCEL_ENV === "preview" || process.env.NEXT_PUBLIC_VERCEL_ENV === "preview") {
+    return undefined;
+  }
+
   const safeDefault = normalize(SAFE_ENV_DEFAULTS[name]);
   if (safeDefault) return safeDefault;
 
