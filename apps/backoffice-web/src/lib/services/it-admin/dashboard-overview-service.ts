@@ -1,6 +1,7 @@
 import "server-only";
 
 import { readRequiredEnv } from "@/lib/env";
+import { parseResourceReading, type ResourceReading } from "@/lib/server-monitor-model";
 
 export const DASHBOARD_ONLINE_WINDOW_MINUTES = 5;
 export const SUPABASE_FREE_DATABASE_QUOTA_BYTES = 500 * 1024 * 1024;
@@ -28,6 +29,7 @@ export type DatabaseMetrics = {
   connections_active: number;
   top_tables: DatabaseTopTable[];
   checked_at: string | null;
+  resources?: ResourceReading | null;
 };
 
 export type DashboardStorePresence = {
@@ -189,7 +191,8 @@ export function normalizeDatabaseMetrics(raw: unknown, quotaBytes = SUPABASE_FRE
   const record = asRecord(Array.isArray(raw) ? raw[0] : raw);
   if (!record) return null;
 
-  const databaseBytes = asFiniteNumber(record.database_bytes);
+  const resources = parseResourceReading(record.resources);
+  const databaseBytes = asFiniteNumber(resources?.cluster_bytes ?? record.database_bytes);
   const safeQuota = Math.max(1, asFiniteNumber(quotaBytes));
   const topTablesRaw = Array.isArray(record.top_tables) ? record.top_tables : [];
   const topTables = topTablesRaw
@@ -218,6 +221,7 @@ export function normalizeDatabaseMetrics(raw: unknown, quotaBytes = SUPABASE_FRE
     connections_total: asFiniteNumber(record.connections_total),
     connections_active: asFiniteNumber(record.connections_active),
     top_tables: topTables,
+    resources,
     checked_at: asString(record.checked_at)
   };
 }
