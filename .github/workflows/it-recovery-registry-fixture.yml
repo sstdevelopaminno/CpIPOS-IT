@@ -102,3 +102,26 @@ jobs:
           test "$(sql -Atc 'select cpi_health_private.accept_sequence(16)')" = f
           test "$(sql -Atc 'select cpi_health_private.accept_sequence(17)')" = t
           test "$(sql -Atc 'select cpi_health_private.allocate_sequence()')" = 18
+      - name: Run isolated PG17 atomic evidence persistence
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="cpi-persistence-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+          ready() {
+            for i in {1..60}; do
+              if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          ready
+          sql() { docker exec -i "$name" psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
+          sql -f /fixture/health-replay-fixture.sql
+          sql -f /fixture/health-replay-store-candidate.sql
+          sql -f /fixture/health-evidence-persistence-candidate.sql
+          sql -f /fixture/health-evidence-persistence-assertions.sql
+          docker restart "$name" >/dev/null
+          ready
+          test "$(sql -Atc "select accepted=2 and latest_envelope#>>'{payload,sequence}'='2' from cpi_health_private.replay_state")" = t
