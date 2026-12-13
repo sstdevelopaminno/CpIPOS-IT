@@ -1,0 +1,42 @@
+name: IT Server Monitor 239 three-way audit
+on:
+  push:
+    branches: [audit/server-monitor-239-reconciliation]
+    paths: ['.github/workflows/audit-server-monitor-239-reconciliation.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exact source audit without executing candidate code
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=027e9ed4ce6d935aef78fb76c05c9b9afacf5cf2
+          candidate=28025d6574ab61d828ddc144a3039219b6d67a10
+          test "$(git merge-base "$base" "$candidate")" = e52e06e29b08b7c75bf2bb7c15693acffc27f85b
+          git checkout --detach "$base"
+          git config user.name audit
+          git config user.email audit@example.invalid
+          set +e
+          git -c core.hooksPath=/dev/null merge --no-commit --no-ff "$candidate" > "$RUNNER_TEMP/merge-output" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/merge-output"
+          git ls-files -u > "$RUNNER_TEMP/unmerged"
+          git diff --name-only --diff-filter=U
+          if test "$rc" -ne 0 && ! test -s "$RUNNER_TEMP/unmerged"; then exit "$rc"; fi
+          echo "Actual unmerged paths:"
+          git diff --name-only --diff-filter=U | sort -u
+          echo "Index state:"
+          git diff --cached --stat
+          git merge --abort
+          test "$(git rev-parse HEAD)" = "$base"
+          test -z "$(git status --porcelain)"
+          echo "Read-only audit complete; no source published."
