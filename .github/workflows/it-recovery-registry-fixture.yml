@@ -25,3 +25,4 @@ jobs:
             sleep 1
           done
           docker exec "$name" psql -X -U postgres -v ON_ERROR_STOP=1 -f /fixture/it-user-recovery-registry-assertions.sql
+          bash docs/sql/it-user-recovery-concurrency.sh "$name"
