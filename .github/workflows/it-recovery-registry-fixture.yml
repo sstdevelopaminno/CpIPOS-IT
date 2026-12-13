@@ -25,3 +25,35 @@ jobs:
             sleep 1
           done
           docker exec "$name" psql -X -U postgres -v ON_ERROR_STOP=1 -f /fixture/it-user-recovery-registry-assertions.sql
+      - name: Run isolated PG17 availability privilege assertions
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="cpi-availability-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run -d --rm --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+          for i in {1..60}; do
+            if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$name" pg_isready -U postgres
+          sql() { docker exec -i "$name" psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
+          sql -f /fixture/public-availability-fixture.sql
+          # A PUBLIC grant in a usable schema must reject the candidate atomically.
+          sql -c 'grant execute on function public.fixture_private_rpc() to public'
+          expect_reject() {
+            if sql -f /fixture/public-availability-probe-candidate.sql > /tmp/cpi-probe-reject.log 2>&1; then
+              echo "Unsafe candidate unexpectedly succeeded"; exit 1
+            fi
+            grep -q CPI_PROBE_UNSAFE_EFFECTIVE_PRIVILEGES /tmp/cpi-probe-reject.log
+            test "$(sql -Atc "select count(*) from pg_roles where rolname='cpi_availability_probe'")" = 0
+            test "$(sql -Atc "select to_regprocedure('public.cpi_availability_probe()') is null")" = t
+          }
+          expect_reject
+          sql -c 'revoke execute on function public.fixture_private_rpc() from public; grant usage on schema net to public'
+          expect_reject
+          sql -c 'revoke usage on schema net from public; grant select(secret) on public.fixture_customer to public'
+          expect_reject
+          sql -c 'revoke select(secret) on public.fixture_customer from public'
+          sql -f /fixture/public-availability-probe-candidate.sql
+          sql -f /fixture/public-availability-assertions.sql
