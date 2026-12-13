@@ -8,6 +8,8 @@ describe("resource history render purity",()=>{
     expect(resource).toContain("observedAt-days*86_400_000");
     expect(resource).toContain("Date.parse(p.at)-cutoff");
     expect(code).toContain("setObservedAt(Date.now())");
-    expect(code).toContain("d.resources?.cluster_bytes != null");
+    expect(code).toContain("quotaComparison(d.database_bytes,d.quota_bytes,d.resources?.cluster_bytes,verifiedPlan)");
+    expect(code).toContain("capacityRisk(comparison?.estimate ? null : percent,d?.resources?.read_only)");
+    expect(code).toContain("isFreshReading(source.data?.checked_at, observedAt)");
   });
 });
