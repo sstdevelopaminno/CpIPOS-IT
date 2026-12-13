@@ -1,0 +1,9 @@
+# Preview merge gate design — implementation stage 1
+
+The pure policy and fixture tests are not enforcement. Do not add a required context or create another live candidate until the trusted publisher is deployed and tested. The prefix is a dedicated candidate convention, not an authorization boundary for arbitrary PRs.
+
+Stage 2: trusted main workflow must publish pending on candidate HEAD and success only after protected approval, real Vercel project/deployment/alias/protection checks, exact-head independent review and authenticated UAT evidence. No candidate code or untrusted artifact execution in privileged jobs. Verify evidence provenance from protected workflow and reviewer, bind PR/head/base/deployment, and re-fetch before publishing. Noncandidate PRs need a trusted explicit not-applicable success; use a dedicated status context with a trusted app identity. Do not add this acceptance context to pre-deploy CI prerequisites (avoids circular wait). Test status publication and race conditions before ruleset activation. No scope changes to current main ruleset yet. Existing production credentials and database targets must be isolated before any live preview. Keep all new live candidates on hold. No production deployment or expenditure authorized.
+
+## Infrastructure-only release boundary
+
+The credential-bearing `preview` job is explicitly disabled (`if: ${{ false }}`) in the workflow. This is a source-controlled lock, not an environment attestation. Merge permits only fixture execution and the read-only governance audit. No preview deployment or status publication is activated. A separate reviewed activation PR is required after independent UAT provenance, trusted writer provisioning, live governance and credential isolation are verified. Main merges can still trigger the existing production Git integration; verify the original target and production authorization before merging.

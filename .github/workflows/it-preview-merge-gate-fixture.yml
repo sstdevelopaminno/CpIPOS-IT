@@ -1,0 +1,25 @@
+name: IT preview merge gate fixture
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/deployment/preview-merge-gate*'
+      - 'scripts/deployment/preview-status-publisher*'
+      - 'scripts/deployment/preview-evidence-verifier*'
+      - 'scripts/deployment/preview-evidence-api*'
+      - 'scripts/deployment/preview-acceptance-binding*'
+      - 'scripts/deployment/preview-approval-provenance*'
+      - 'scripts/deployment/preview-success-publisher*'
+      - '.github/workflows/it-preview-merge-gate-fixture.yml'
+permissions:
+  contents: read
+jobs:
+  policy-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: node --test scripts/deployment/preview-merge-gate.test.mjs scripts/deployment/preview-status-publisher.test.mjs scripts/deployment/preview-evidence-verifier.test.mjs scripts/deployment/preview-evidence-api.test.mjs scripts/deployment/preview-acceptance-binding.test.mjs scripts/deployment/preview-approval-provenance.test.mjs scripts/deployment/preview-success-publisher.test.mjs
