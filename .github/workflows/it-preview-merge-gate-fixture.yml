@@ -7,6 +7,7 @@ on:
       - 'scripts/deployment/preview-status-publisher*'
       - 'scripts/deployment/preview-evidence-verifier*'
       - 'scripts/deployment/preview-evidence-api*'
+      - 'scripts/deployment/preview-acceptance-binding*'
       - '.github/workflows/it-preview-merge-gate-fixture.yml'
 permissions:
   contents: read
@@ -19,4 +20,4 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
-      - run: node --test scripts/deployment/preview-merge-gate.test.mjs scripts/deployment/preview-status-publisher.test.mjs scripts/deployment/preview-evidence-verifier.test.mjs scripts/deployment/preview-evidence-api.test.mjs
+      - run: node --test scripts/deployment/preview-merge-gate.test.mjs scripts/deployment/preview-status-publisher.test.mjs scripts/deployment/preview-evidence-verifier.test.mjs scripts/deployment/preview-evidence-api.test.mjs scripts/deployment/preview-acceptance-binding.test.mjs
