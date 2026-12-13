@@ -34,6 +34,7 @@ export type AppShellNavIcon =
   | "package"
   | "entitlement"
   | "monitoring"
+  | "server"
   | "incident"
   | "audit"
   | "broadcast"
@@ -164,6 +165,10 @@ function NavIcon({ name }: { name: AppShellNavIcon }) {
         <path d="M9 12l2 2 4-4" />
       </svg>
     );
+  }
+
+  if (name === "server") {
+    return <svg {...common}><rect x="3" y="3" width="18" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>;
   }
 
   if (name === "monitoring") {
