@@ -23,7 +23,7 @@ export const PROVIDERS = [
   { name: "Cloudflare", url: "https://www.cloudflarestatus.com", regions: [] }
 ] as const;
 export type ProviderNotice = { id: string; name: string; status: string; impact: string; updatedAt: string | null; startsAt: string | null; endsAt: string | null; kind: "incident" | "maintenance"; detail: string };
-export type ProviderStatus = { name: string; url: string; checkedAt: string; level: Severity; description: string; notices: ProviderNotice[] };
+export type ProviderStatus = { name: string; url: string; checkedAt: string; level: Severity; description: string; notices: ProviderNotice[]; noticesComplete?: boolean };
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
@@ -36,7 +36,11 @@ export function parseProviderSummary(provider: typeof PROVIDERS[number], raw: un
   const root = record(raw), status = record(root.status);
   const reportedLevel = providerLevel(status.indicator);
   const complete = Array.isArray(root.incidents) && Array.isArray(root.scheduled_maintenances);
-  const level = !complete && reportedLevel === "normal" ? "unknown" : reportedLevel;
+  // Supabase official compatibility feed may omit incidents while reporting a valid global indicator.
+  // Do not infer zero incidents or collector health from the omitted field.
+  const page = record(root.page);
+  const supabaseCompatibility = provider.name === "Supabase" && page.name === "Supabase" && page.url === "https://status.supabase.com/" && !Object.prototype.hasOwnProperty.call(root, "incidents") && Array.isArray(root.scheduled_maintenances) && Array.isArray(root.components) && root.components.length > 0 && status.description === "All Systems Operational" && reportedLevel === "normal";
+  const level = !complete && !supabaseCompatibility && reportedLevel === "normal" ? "unknown" : reportedLevel;
   const notices: ProviderNotice[] = [];
   for (const [kind, rows] of [["incident", root.incidents], ["maintenance", root.scheduled_maintenances]] as const) {
     if (!Array.isArray(rows)) continue;
@@ -48,7 +52,7 @@ export function parseProviderSummary(provider: typeof PROVIDERS[number], raw: un
       notices.push({ id, name, status: state, impact: str(row.impact), updatedAt: date(row.updated_at), startsAt: date(row.scheduled_for), endsAt: date(row.scheduled_until), kind, detail: str(latest?.body, 1200) });
     }
   }
-  return { name: provider.name, url: provider.url, checkedAt, level, description: !complete ? "Status feed incomplete; available notices shown" : str(status.description), notices };
+  return { name: provider.name, url: provider.url, checkedAt, level, description: !complete ? (supabaseCompatibility ? "Official status operational; incident list unavailable" : "Status feed incomplete; available notices shown") : str(status.description), notices, noticesComplete: complete };
 }
 
 export function isFreshReading(value: string | null | undefined, now = Date.now()): boolean {
