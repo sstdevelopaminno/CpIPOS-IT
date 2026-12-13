@@ -13,5 +13,9 @@ describe("IT server monitoring boundary",()=> {
     const layout=source("../../src/app/(it-admin)/layout.tsx");
     expect(layout).toContain('href: "/it-admin/server-monitor"');
     expect(layout).toContain('href: "/it-admin/monitoring"');
+    expect(layout).toContain('label: text.items.serverMonitor, group: text.groups.overview, icon: "server"');
+    const dashboard=source('../../src/components/it-admin/it-admin-dashboard.tsx');
+    expect(dashboard).not.toContain('<ProviderStatusPanel');
+    expect(dashboard).toContain('href="/it-admin/server-monitor"');
   });
 });
