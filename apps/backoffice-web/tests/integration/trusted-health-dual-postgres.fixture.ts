@@ -4,7 +4,7 @@ import {generateKeyPairSync} from "node:crypto";
 import assert from "node:assert/strict";
 import {publishDualStoreHealth} from "../../src/lib/trusted-health-dual-store";
 import {createIndependentHealthAuthority} from "../../src/lib/trusted-health-independent-authority";
-import {healthKeyFingerprint,type Checkpoint} from "../../src/lib/trusted-health-restore-fence";
+import {healthKeyFingerprint,type HistoricalAnchor,type Checkpoint} from "../../src/lib/trusted-health-restore-fence";
 import {createHealthRotationProof,verifyHealthRotationProof} from "../../src/lib/trusted-health-rotation-proof";
 import {verifyReachabilityEnvelope} from "../../src/lib/trusted-reachability-envelope";
 async function main(){
@@ -20,7 +20,7 @@ async function main(){
  const n=(x:number)=>{assert.ok(Number.isSafeInteger(x)&&x>=0);return String(x);};
  const prefix="cpi_checkpoint_private.";
  sql(externalName,"insert into "+prefix+"state(singleton,generation,key_fingerprint,enabled) values(true,1,"+q(fingerprint)+",true)");
- const read=async(role:"cpi_checkpoint_publisher"|"cpi_checkpoint_verifier"):Promise<Checkpoint>=>JSON.parse(sql(externalName,"select "+prefix+"read_checkpoint()",role));
+ const read=async(role:"cpi_checkpoint_publisher"|"cpi_checkpoint_verifier"|"cpi_checkpoint_generation_two"):Promise<Checkpoint>=>JSON.parse(sql(externalName,"select "+prefix+"read_checkpoint()",role));
  const localRead=async(role:"cpi_health_worker"|"cpi_health_checkpoint_reader")=>JSON.parse(sql(localName,"select cpi_health_private.read_committed()",role));
  const args=(cp:Checkpoint)=>[n(cp.generation),q(cp.keyFingerprint),n(cp.committedThrough),q(cp.envelopeDigest)].join(",");
  const verifier=createIndependentHealthAuthority({
@@ -113,6 +113,37 @@ async function main(){
  assert.equal(verifyReachabilityEnvelope((await localRead("cpi_health_checkpoint_reader")).latestEnvelope,publicKey,2)?.sequence,3);
  assert.throws(()=>sql(localName,"select cpi_health_private.allocate_generation(2,3)","cpi_health_generation_one"));
  assert.throws(()=>sql(externalName,"select "+prefix+"begin_attempt(2,"+q(nextFingerprint)+",3,"+q(frozen.envelopeDigest)+")","cpi_checkpoint_publisher"));
+ assert.ok(frozen.envelopeDigest);
+ const anchor:HistoricalAnchor={generation:2,sequence:3,digest:frozen.envelopeDigest,oldPublicKey:publicKey,newKeyFingerprint:nextFingerprint};
+ const newVerifier=createIndependentHealthAuthority({
+  pinnedPublicKey:nextKeys.publicKey,historicalAnchor:anchor,readCheckpoint:()=>read("cpi_checkpoint_verifier"),readLocalCommitted:()=>localRead("cpi_health_checkpoint_reader"),
+  async finalizeCAS(cp,digest,a){return sql(externalName,"select "+prefix+"finalize("+[n(cp.generation),q(cp.keyFingerprint),n(cp.reservedThrough),q(cp.envelopeDigest),q(digest),q(a)].join(",")+")","cpi_checkpoint_verifier")==="t";},
+  async acknowledgeCAS(cp,a){return sql(externalName,"select "+prefix+"acknowledge("+args(cp)+","+q(a)+")","cpi_checkpoint_verifier")==="t";}
+ });
+ const nextAuthority={
+  read:()=>read("cpi_checkpoint_generation_two"),
+  async beginAttempt(cp:Checkpoint){return sql(externalName,"select "+prefix+"begin_attempt("+args(cp)+")","cpi_checkpoint_generation_two")||null;},
+  async reserve(cp:Checkpoint,a:string){const v=sql(externalName,"select "+prefix+"reserve("+args(cp)+","+q(a)+")","cpi_checkpoint_generation_two");return v?Number(v):null;},
+  ...newVerifier
+ };
+ const nextDeps:Parameters<typeof publishDualStoreHealth>[0]={
+  ...deps,privateKey:nextKeys.privateKey,pinnedPublicKey:nextKeys.publicKey,historicalAnchor:anchor,authority:nextAuthority,
+  local:{readCommitted:()=>localRead("cpi_health_checkpoint_reader"),
+   async allocateSequence(){const cp=await nextAuthority.read();return Number(sql(localName,"select cpi_health_private.allocate_generation(2,"+n(cp.committedThrough)+")","cpi_health_generation_two"));},
+   async persistVerifiedEnvelope(sequence,envelope){assert.ok(verifyReachabilityEnvelope(envelope,nextKeys.publicKey,sequence-1));const literal=Buffer.from(JSON.stringify(envelope),"utf8").toString("hex");return sql(localName,"select cpi_health_private.persist_generation(2,"+n(sequence)+",convert_from(decode('"+literal+"','hex'),'UTF8')::jsonb)","cpi_health_generation_two")==="t";}
+  }
+ };
+ assert.deepEqual(await publishDualStoreHealth({...nextDeps,historicalAnchor:undefined}),{status:"not_confirmed"});
+ assert.deepEqual(await publishDualStoreHealth({...nextDeps,historicalAnchor:{...anchor,digest:"a".repeat(64)}}),{status:"not_confirmed"});
+ assert.deepEqual(await publishDualStoreHealth({...nextDeps,privateKey}),{status:"not_confirmed"});
+ for(const sequence of [4,5]){
+  assert.deepEqual(await publishDualStoreHealth(nextDeps),{status:"checkpoint_committed",sequence,generation:2});
+  const latest=(await localRead("cpi_health_checkpoint_reader")).latestEnvelope;
+  assert.equal(verifyReachabilityEnvelope(latest,nextKeys.publicKey,sequence-1)?.sequence,sequence);
+  assert.equal(verifyReachabilityEnvelope(latest,publicKey,sequence-1),null);
+ }
+ assert.equal((await nextAuthority.read()).committedThrough,5);
+ console.log("Generation two signed publication and old-key rejection passed");
  console.log("Generation two staged and enabled with preserved historical anchor in fixture");
  console.log("Two isolated PG17 stores: rotation preparation, frozen writes, retained high-water mark passed");
  console.log("Two isolated PG17 stores: signed evidence, restricted authority, and durable ambiguous commit fence passed");

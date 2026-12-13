@@ -80,3 +80,20 @@ export function commitHealthCheckpoint(current:Checkpoint,generation:number,raw:
   return digest?{...current,committedThrough:verified.sequence,envelopeDigest:digest}:null;
  }catch{return null;}
 }
+
+/** A single independently pinned rotation anchor, not a general old-key fallback.
+ * Historical evidence is accepted only at the exact transition sequence/digest.
+ * Never use this helper for fresh publication or signature authorization. */
+export type HistoricalAnchor={generation:2;sequence:number;digest:string;oldPublicKey:KeyObject;newKeyFingerprint:string};
+export function checkHealthRotationRestoreFence(cp:Checkpoint,local:LocalState,currentKey:KeyObject,anchor?:HistoricalAnchor):boolean{
+ try{
+  if(cp.generation===1)return checkHealthRestoreFence(cp,local,currentKey);
+  if(cp.generation!==2||!anchor||anchor.generation!==2||!counter(anchor.sequence)||anchor.sequence===0||
+   !/^[a-f0-9]{64}$/.test(anchor.digest)||cp.keyFingerprint!==anchor.newKeyFingerprint||
+   healthKeyFingerprint(currentKey)!==anchor.newKeyFingerprint||healthKeyFingerprint(anchor.oldPublicKey)===anchor.newKeyFingerprint||
+   cp.committedThrough<anchor.sequence)return false;
+  if(cp.committedThrough>anchor.sequence)return checkHealthRestoreFence(cp,local,currentKey);
+  if(cp.envelopeDigest!==anchor.digest||cp.reservedThrough!==anchor.sequence)return false;
+  return checkHealthRestoreFence({...cp,keyFingerprint:healthKeyFingerprint(anchor.oldPublicKey)},local,anchor.oldPublicKey);
+ }catch{return false;}
+}

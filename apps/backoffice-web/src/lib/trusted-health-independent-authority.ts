@@ -1,8 +1,9 @@
 import type {KeyObject} from "node:crypto";
-import {commitHealthCheckpoint,checkHealthRestoreFence,type Checkpoint} from "./trusted-health-restore-fence";
+import {commitHealthCheckpoint,checkHealthRotationRestoreFence,type HistoricalAnchor,type Checkpoint} from "./trusted-health-restore-fence";
 type LocalState={allocated:number;accepted:number;latestEnvelope:unknown};
 type Dependencies={
  pinnedPublicKey:KeyObject;
+ historicalAnchor?:HistoricalAnchor;
  readCheckpoint():Promise<Checkpoint>;
  readLocalCommitted():Promise<LocalState>;
  finalizeCAS(expected:Checkpoint,digest:string,attempt:string):Promise<boolean>;
@@ -30,7 +31,7 @@ export function createIndependentHealthAuthority(d:Dependencies){
   async acknowledgeAttempt(attempt:string,expected:Checkpoint):Promise<boolean>{
    try{
     const cp=await d.readCheckpoint();
-    if(!same(cp,expected)||cp.committedThrough!==cp.reservedThrough||!checkHealthRestoreFence(cp,await d.readLocalCommitted(),d.pinnedPublicKey))return false;
+    if(!same(cp,expected)||cp.committedThrough!==cp.reservedThrough||!checkHealthRotationRestoreFence(cp,await d.readLocalCommitted(),d.pinnedPublicKey,d.historicalAnchor))return false;
     return await d.acknowledgeCAS(cp,attempt)===true;
    }catch{return false;}
   }

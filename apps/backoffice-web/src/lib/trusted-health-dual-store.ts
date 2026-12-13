@@ -1,13 +1,14 @@
 import type {KeyObject} from "node:crypto";
 import {projectProtectedDatabaseReachability} from "./protected-health-evidence";
 import {signReachabilityEvidence,verifyReachabilityEnvelope} from "./trusted-reachability-envelope";
-import {checkHealthRestoreFence,validateHealthSigningKey,reserveHealthCheckpoint,commitHealthCheckpoint,healthEnvelopeDigest,type Checkpoint} from "./trusted-health-restore-fence";
+import {checkHealthRotationRestoreFence,type HistoricalAnchor,validateHealthSigningKey,reserveHealthCheckpoint,commitHealthCheckpoint,healthEnvelopeDigest,type Checkpoint} from "./trusted-health-restore-fence";
 type Envelope=ReturnType<typeof signReachabilityEvidence>;
 type LocalState={allocated:number;accepted:number;latestEnvelope:unknown};
 export interface DualStoreDependencies {
  enabled:boolean;
  privateKey:KeyObject;
  pinnedPublicKey:KeyObject;
+ historicalAnchor?:HistoricalAnchor;
  loadAuthenticatedOverview():Promise<unknown>;
  authority:{
   read():Promise<Checkpoint>;
@@ -42,7 +43,7 @@ export async function publishDualStoreHealth(d:DualStoreDependencies):Promise<Re
   const clock=d.now??Date.now;
   const cp=await d.authority.read();
   if(!validateHealthSigningKey(d.privateKey,d.pinnedPublicKey,cp.keyFingerprint))return {status:"not_confirmed"};
-  if(!checkHealthRestoreFence(cp,await d.local.readCommitted(),d.pinnedPublicKey))return {status:"not_confirmed"};
+  if(!checkHealthRotationRestoreFence(cp,await d.local.readCommitted(),d.pinnedPublicKey,d.historicalAnchor))return {status:"not_confirmed"};
   const next=reserveHealthCheckpoint(cp,cp);
   if(!next)return {status:"not_confirmed"};
   const raw=await d.loadAuthenticatedOverview();
@@ -61,7 +62,7 @@ export async function publishDualStoreHealth(d:DualStoreDependencies):Promise<Re
   if(!committed?.envelopeDigest||committed.envelopeDigest!==healthEnvelopeDigest(envelope,d.pinnedPublicKey))return {status:"not_confirmed"};
   if(await d.authority.finalize(next,committed.envelopeDigest,attempt)!==true)return {status:"not_confirmed"};
   const final=await d.authority.read();
-  if(final.generation!==cp.generation||final.reservedThrough!==sequence||final.committedThrough!==sequence||final.envelopeDigest!==committed.envelopeDigest||!checkHealthRestoreFence(final,await d.local.readCommitted(),d.pinnedPublicKey))return {status:"not_confirmed"};
+  if(final.generation!==cp.generation||final.reservedThrough!==sequence||final.committedThrough!==sequence||final.envelopeDigest!==committed.envelopeDigest||!checkHealthRotationRestoreFence(final,await d.local.readCommitted(),d.pinnedPublicKey,d.historicalAnchor))return {status:"not_confirmed"};
   if(await d.authority.acknowledgeAttempt(attempt,final)!==true)return {status:"not_confirmed"};
   return {status:"checkpoint_committed",sequence,generation:cp.generation};
  }catch{return {status:"not_confirmed"};}
