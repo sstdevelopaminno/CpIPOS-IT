@@ -34,13 +34,14 @@ test("remote preview polling requests Git metadata and verifies exact SHA withou
         assert.equal(body.target,undefined);data={id:"dpl_fixture"};
       }else if(u.pathname==="/v13/deployments/dpl_fixture"){
         assert.equal(u.searchParams.get("withGitRepoInfo"),"true");
-        data={id:"dpl_fixture",projectId:EXPECTED.projectId,target:null,url:"cpipos-fixture.vercel.app",readyState:"READY",gitSource:{sha}};
+        data={id:"dpl_fixture",projectId:EXPECTED.projectId,target:null,url:"cpipos-fixture.vercel.app",readyState:"READY",gitSource:{sha},meta:{cpiPreviewPr:"252",cpiExactHead:sha}};
       }else throw Error("Unexpected Vercel path");
     }else throw Error("Unexpected host");
     return new Response(JSON.stringify(data),{status:200,headers:{"content-type":"application/json"}});
   };
   try{
-    await run({GITHUB_REPOSITORY:repo,GITHUB_REF:"refs/heads/main",GITHUB_EVENT_NAME:"workflow_dispatch",CPI_PR_NUMBER:"252",CPI_CANDIDATE_SHA:sha,CPI_PREVIEW_ATTESTATION:"ISOLATED_PREVIEW_REVIEWED",CPI_PREVIEW_ISOLATION_VERIFIED:"true",GH_TOKEN:"fixture-only",VERCEL_TOKEN:"fixture-only"});
+    const evidence=await run({GITHUB_SHA:main,GITHUB_RUN_ID:"42",GITHUB_RUN_ATTEMPT:"1",GITHUB_REPOSITORY:repo,GITHUB_REF:"refs/heads/main",GITHUB_EVENT_NAME:"workflow_dispatch",CPI_PR_NUMBER:"252",CPI_CANDIDATE_SHA:sha,CPI_PREVIEW_ATTESTATION:"ISOLATED_PREVIEW_REVIEWED",CPI_PREVIEW_ISOLATION_VERIFIED:"true",GH_TOKEN:"fixture-only",VERCEL_TOKEN:"fixture-only"});
+    assert.deepEqual(evidence,{schema:1,prNumber:252,headSha:sha,baseSha:main,runId:"42",runAttempt:"1",projectId:EXPECTED.projectId,deploymentId:"dpl_fixture",url:"https://cpipos-fixture.vercel.app",state:"READY"});
     assert.equal(calls.filter(c=>c.method==="POST").length,1);
     assert.equal(calls.filter(c=>c.u.pathname==="/v13/deployments/dpl_fixture").length,1);
   }finally{globalThis.fetch=original;}
