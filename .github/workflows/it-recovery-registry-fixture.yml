@@ -151,3 +151,50 @@ jobs:
           done
           sed -E 's@(from "\.\./\.\./src/lib/[a-z-]+)"@\1.ts"@g' apps/backoffice-web/tests/integration/trusted-publisher-postgres.fixture.ts > "$tmp/tests/integration/trusted-publisher-postgres.fixture.ts"
           node --experimental-strip-types "$tmp/tests/integration/trusted-publisher-postgres.fixture.ts" "$name"
+      - name: Run independent PG17 checkpoint CAS concurrency and restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="cpi-checkpoint-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tmp="$(mktemp -d)"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+          ready() {
+            for i in {1..60}; do
+              if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          ready
+          sql() { docker exec -i "$name" psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
+          sql -f /fixture/health-replay-fixture.sql
+          sql -f /fixture/health-external-checkpoint-candidate.sql
+          sql -c "insert into cpi_checkpoint_private.state(singleton,generation,key_fingerprint,enabled) values(true,1,repeat('a',64),true)"
+          pids=()
+          for i in {1..16}; do
+            sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),0,null)" > "$tmp/reserve.$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc 1 "$tmp"/reserve.* | awk '{s+=$1} END{print s}')" = 1
+          test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),1,null) is null")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.finalize(2,repeat('a',64),1,null,repeat('b',64))")" = f
+          sql -c "begin; select cpi_checkpoint_private.finalize(1,repeat('a',64),1,null,repeat('b',64)); rollback;"
+          docker restart "$name" >/dev/null
+          ready
+          test "$(sql -Atc 'select reserved=1 and committed=0 and digest is null from cpi_checkpoint_private.state')" = t
+          pids=()
+          for i in {1..16}; do
+            sql -Atc "select cpi_checkpoint_private.finalize(1,repeat('a',64),1,null,repeat('b',64))" > "$tmp/commit.$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc t "$tmp"/commit.* | awk '{s+=$1} END{print s}')" = 1
+          docker restart "$name" >/dev/null
+          ready
+          test "$(sql -Atc "select reserved=1 and committed=1 and digest=repeat('b',64) from cpi_checkpoint_private.state")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),1,repeat('c',64)) is null")" = t
+          sql -c 'update cpi_checkpoint_private.state set enabled=false'
+          test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),1,repeat('b',64)) is null")" = t
+          test "$(sql -Atc "select has_schema_privilege('anon','cpi_checkpoint_private','USAGE') or has_schema_privilege('authenticated','cpi_checkpoint_private','USAGE') or has_schema_privilege('service_role','cpi_checkpoint_private','USAGE')")" = f
