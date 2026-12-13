@@ -57,3 +57,48 @@ jobs:
           sql -c 'revoke select(secret) on public.fixture_customer from public'
           sql -f /fixture/public-availability-probe-candidate.sql
           sql -f /fixture/public-availability-assertions.sql
+      - name: Run isolated PG17 replay store concurrency and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="cpi-replay-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tmp="$(mktemp -d)"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+          ready() {
+            for i in {1..60}; do
+              if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          ready
+          sql() { docker exec -i "$name" psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
+          sql -f /fixture/health-replay-fixture.sql
+          sql -f /fixture/health-replay-store-candidate.sql
+          sql -f /fixture/health-replay-assertions.sql
+          pids=()
+          for i in {1..16}; do
+            sql -Atc 'select cpi_health_private.allocate_sequence()' > "$tmp/alloc.$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          diff <(seq 1 16) <(sort -n "$tmp"/alloc.*)
+          pids=()
+          for i in {1..16}; do
+            sql -Atc 'select cpi_health_private.accept_sequence(16)' > "$tmp/accept.$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc t "$tmp"/accept.* | awk '{s+=$1} END{print s}')" = 1
+          test "$(sql -Atc 'select cpi_health_private.accept_sequence(15)')" = f
+          test "$(sql -Atc 'select cpi_health_private.accept_sequence(17)')" = f
+          test "$(sql -Atc 'select cpi_health_private.allocate_sequence()')" = 17
+          sql -c 'begin; select cpi_health_private.accept_sequence(17); rollback;'
+          test "$(sql -Atc 'select accepted from cpi_health_private.replay_state')" = 16
+          docker restart "$name" >/dev/null
+          ready
+          test "$(sql -Atc 'select allocated||'"'"':'"'"'||accepted from cpi_health_private.replay_state')" = '17:16'
+          test "$(sql -Atc 'select cpi_health_private.accept_sequence(16)')" = f
+          test "$(sql -Atc 'select cpi_health_private.accept_sequence(17)')" = t
+          test "$(sql -Atc 'select cpi_health_private.allocate_sequence()')" = 18
