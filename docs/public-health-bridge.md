@@ -76,3 +76,6 @@ Dedicated generation-two writer roles, revoked generation-one write privileges, 
 
 ## Historical-anchor-aware generation-two publication
 The candidate publisher permits historical verification only at an independently pinned exact rotation sequence and digest with the pinned previous key. After the anchor, only the current key verifies evidence. The independent verifier still validates fresh evidence with the current key; acknowledgement also uses the anchored fence. The two-container fixture now attempts publication without anchor, with wrong digest, and with old private key, then commits sequences 4 and 5 with the new key and rejects old-key verification. The anchor is injected from verified fixture state, not yet loaded from an independently authenticated durable rotation journal. Envelope v1 does not cryptographically bind generation; this remains a production blocker along with independent runtime identity, cross-domain rotation recovery and authenticated UAT. No public delivery or production activation.
+
+## Generation-bound envelope v2 candidate
+Separate signature domain and strict generation field; unit regression rejects wrong generation, tampering, replay, stale evidence, wrong key and v1/v2 substitution. Not wired to the existing publisher or SQL persistence yet. No durable rotation journal or production changes in this increment.
