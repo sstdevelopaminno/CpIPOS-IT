@@ -1,6 +1,5 @@
 // Trusted main-only remote Git deployment; never execute candidate code on the credential-bearing runner.
 import { pathToFileURL } from "node:url";
-import { writeFile } from "node:fs/promises";
 import { EXPECTED, validateTarget } from "./verify-it-vercel-target.mjs";
 const REPO = EXPECTED.org + "/" + EXPECTED.repo;
 const REQUIRED = ["CI IT Admin Web", "CPI Security Gate"];
@@ -61,8 +60,7 @@ export async function run(env=process.env) {
       if(await readCandidate()!==ref) throw Error("Candidate changed before evidence");
       const evidence={schema:1,prNumber:Number(number),headSha:sha,baseSha:env.GITHUB_SHA,runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT,projectId:EXPECTED.projectId,deploymentId:verified.id,url:verified.url,state:verified.state};
       if(!/^[a-f0-9]{40}$/.test(evidence.baseSha||"") || !/^[1-9][0-9]*$/.test(evidence.runId||"") || !/^[1-9][0-9]*$/.test(evidence.runAttempt||""))throw Error("Missing trusted run identity");
-      await writeFile("cpi-protected-preview-evidence.json",JSON.stringify(evidence),{flag:"wx",mode:0o600});
-      console.log(JSON.stringify(verified));return;
+      return evidence;
     }
     if(["ERROR","CANCELED","BLOCKED"].includes(verified.state)) throw Error("Preview "+verified.state);
     await new Promise(resolve=>setTimeout(resolve,5000));
@@ -70,5 +68,5 @@ export async function run(env=process.env) {
   throw Error("Preview readiness unconfirmed; inspect deployment ID before retry");
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
-  try{await run();}catch(e){console.error("Preview gate failed: "+(e instanceof Error?e.message:"unknown"));process.exitCode=1;}
+  try{const evidence=await run();console.log(JSON.stringify(evidence));}catch(e){console.error("Preview gate failed: "+(e instanceof Error?e.message:"unknown"));process.exitCode=1;}
 }
