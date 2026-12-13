@@ -141,7 +141,7 @@ jobs:
             sleep 1
           done
           docker exec "$name" pg_isready -U postgres
-          for f in health-replay-fixture health-replay-store-candidate health-evidence-persistence-candidate; do
+          for f in health-replay-fixture health-replay-store-candidate health-evidence-persistence-candidate health-worker-authorization-candidate health-worker-authorization-assertions; do
             docker exec "$name" psql -X -U postgres -v ON_ERROR_STOP=1 -f "/fixture/$f.sql"
           done
           mkdir -p "$tmp/src/lib" "$tmp/tests/integration"

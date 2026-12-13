@@ -8,17 +8,17 @@ import {verifyReachabilityEnvelope} from "../../src/lib/trusted-reachability-env
 async function main(){
  const name=process.argv[2];
  if(!name||!/^cpi-signed-fixture-[0-9]+-[0-9]+$/.test(name))throw Error("invalid isolated fixture container");
- function sql(statement:string){
-  return execFileSync("docker",["exec","-i",name,"psql","-X","-U","postgres","-At","-v","ON_ERROR_STOP=1"],{input:statement+";\n",encoding:"utf8",timeout:15000}).trim();
+ function sql(statement:string,worker=false){
+  return execFileSync("docker",["exec","-i",name,"psql","-X","-q","-U","postgres","-At","-v","ON_ERROR_STOP=1"],{input:(worker?"set role cpi_health_worker;\n":"")+statement+";\n",encoding:"utf8",timeout:15000}).trim();
  }
  const {privateKey,publicKey}=generateKeyPairSync("ed25519");
  const store:TrustedEvidenceStore={
-  async allocateSequence(){return Number(sql("select cpi_health_private.allocate_sequence()"));},
+  async allocateSequence(){return Number(sql("select cpi_health_private.allocate_sequence()",true));},
   async persistVerifiedEnvelope(sequence,envelope){
    assert.ok(Number.isSafeInteger(sequence)&&sequence>0);
    assert.ok(verifyReachabilityEnvelope(envelope,publicKey,0));
    const literal=Buffer.from(JSON.stringify(envelope),"utf8").toString("hex");
-   return sql("select cpi_health_private.persist_verified_envelope("+sequence+",convert_from(decode('"+literal+"','hex'),'UTF8')::jsonb)") === "t";
+   return sql("select cpi_health_private.persist_verified_envelope("+sequence+",convert_from(decode('"+literal+"','hex'),'UTF8')::jsonb)",true) === "t";
   }
  };
  const source=()=>{const s={enabled:true,ready:true,error_code:null,data:{checked_at:new Date(Date.now()-1000).toISOString(),private:"fixture-private"}};return Promise.resolve({databases:{business:s,operational:s}});};
