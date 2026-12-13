@@ -1,0 +1,44 @@
+name: IT Server Monitor 250 main refresh
+on:
+  push:
+    branches: [audit/server-monitor-239-reconciliation]
+    paths: ['.github/workflows/refresh-server-monitor-250.yml']
+permissions:
+  contents: write
+jobs:
+  refresh:
+    if: github.repository == 'sstdevelopaminno/CpIPOS-IT' && github.ref == 'refs/heads/audit/server-monitor-239-reconciliation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Fast-forward candidate history with verified workflow-only main changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          old=027e9ed4ce6d935aef78fb76c05c9b9afacf5cf2
+          main=2588e9f1175a1308906db93712cf6573f02d9fdc
+          candidate=8c6448f29c77de9871c8f86661285b683516c613
+          branch=integration/server-monitor-239-main-027e9ed
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$main"
+          test "$(git ls-remote origin refs/heads/$branch | cut -f1)" = "$candidate"
+          test "$(git merge-base "$main" "$candidate")" = "$old"
+          printf '%s\n' '.github/workflows/audit-server-monitor-239-reconciliation.yml' '.github/workflows/reconcile-server-monitor-239.yml' > "$RUNNER_TEMP/expected"
+          git diff --name-only "$old" "$main" | sort > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          git checkout --detach "$candidate"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -c core.hooksPath=/dev/null merge --no-commit --no-ff "$main"
+          test -z "$(git ls-files -u)"
+          git diff --cached --name-only | sort > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          git diff --cached --exit-code "$main" -- .github/workflows/audit-server-monitor-239-reconciliation.yml .github/workflows/reconcile-server-monitor-239.yml
+          git diff --cached --check
+          git -c core.hooksPath=/dev/null commit -m 'merge: sync PR 250 with workflow-only main 2588e9f'
+          git merge-base --is-ancestor "$main" HEAD
+          git merge-base --is-ancestor "$candidate" HEAD
+          git push origin HEAD:refs/heads/$branch
+          echo "REFRESHED_HEAD=$(git rev-parse HEAD)"
