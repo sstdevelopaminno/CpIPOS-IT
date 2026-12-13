@@ -198,3 +198,29 @@ jobs:
           sql -c 'update cpi_checkpoint_private.state set enabled=false'
           test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),1,repeat('b',64)) is null")" = t
           test "$(sql -Atc "select has_schema_privilege('anon','cpi_checkpoint_private','USAGE') or has_schema_privilege('authenticated','cpi_checkpoint_private','USAGE') or has_schema_privilege('service_role','cpi_checkpoint_private','USAGE')")" = f
+          # Upgrade the completed, quiescent fixture to the fenced candidate.
+          sql -f /fixture/health-checkpoint-attempt-fence-candidate.sql
+          sql -c 'update cpi_checkpoint_private.state set enabled=true'
+          pids=()
+          for i in {1..16}; do
+            sql -Atc "select cpi_checkpoint_private.begin_attempt(1,repeat('a',64),1,repeat('b',64))" > "$tmp/attempt.$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hEc '^[0-9a-f-]{36}$' "$tmp"/attempt.* | awk '{s+=$1} END{print s}')" = 1
+          attempt="$(sql -Atc 'select attempt from cpi_checkpoint_private.state')"
+          [[ "$attempt" =~ ^[0-9a-f-]{36}$ ]]
+          test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),1,repeat('b',64),'$attempt')")" = 2
+          test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(1,repeat('a',64),2,repeat('c',64),'$attempt')")" = f
+          test "$(sql -Atc "select cpi_checkpoint_private.finalize(1,repeat('a',64),2,repeat('b',64),repeat('c',64),gen_random_uuid())")" = f
+          test "$(sql -Atc "select cpi_checkpoint_private.finalize(1,repeat('a',64),2,repeat('b',64),repeat('c',64),'$attempt')")" = t
+          # Simulate lost finalization response: no acknowledgement, restart.
+          docker restart "$name" >/dev/null
+          ready
+          test "$(sql -Atc "select reserved=2 and committed=2 and attempt='$attempt'::uuid from cpi_checkpoint_private.state")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.begin_attempt(1,repeat('a',64),2,repeat('c',64)) is null")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(2,repeat('a',64),2,repeat('c',64),'$attempt')")" = f
+          test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(1,repeat('a',64),2,repeat('c',64),gen_random_uuid())")" = f
+          test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(1,repeat('a',64),2,repeat('c',64),'$attempt')")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.begin_attempt(1,repeat('a',64),2,repeat('c',64)) is not null")" = t
+          test "$(sql -Atc "select to_regprocedure('cpi_checkpoint_private.reserve(bigint,text,bigint,text)') is null and to_regprocedure('cpi_checkpoint_private.finalize(bigint,text,bigint,text,text)') is null")" = t
