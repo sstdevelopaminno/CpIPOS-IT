@@ -36,6 +36,10 @@ jobs:
           git diff --name-only --diff-filter=U | sort -u
           echo "Index state:"
           git diff --cached --stat
+          echo "Conflict-only diff for review:"
+          git diff --cc -- apps/backoffice-web/public/sw.js apps/backoffice-web/src/lib/env.ts apps/backoffice-web/src/components/it-admin/support-mail-console.tsx
+          echo "Security-sensitive clean auto-merges (main-to-index):"
+          git diff --cached -- .github/workflows/cpi-security-gate.yml .github/security apps/backoffice-web/src/lib/it-admin-guard.ts apps/backoffice-web/src/lib/tenant-data-router.ts apps/backoffice-web/src/lib/services/it-admin/tenant-control-service.ts
           git merge --abort
           test "$(git rev-parse HEAD)" = "$base"
           test -z "$(git status --porcelain)"
