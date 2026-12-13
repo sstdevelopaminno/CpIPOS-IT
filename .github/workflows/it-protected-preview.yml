@@ -56,7 +56,12 @@ jobs:
           CPI_PR_NUMBER: ${{ inputs.pr_number }}
           CPI_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           CPI_PREVIEW_ATTESTATION: ${{ inputs.attestation }}
-        run: node scripts/deployment/create-it-protected-preview.mjs
+        run: |
+          set -euo pipefail
+          umask 077
+          node scripts/deployment/create-it-protected-preview.mjs > "$RUNNER_TEMP/cpi-preview-output.txt"
+          tail -n 1 "$RUNNER_TEMP/cpi-preview-output.txt" > cpi-protected-preview-evidence.json
+          node -e 'const e=JSON.parse(require("node:fs").readFileSync("cpi-protected-preview-evidence.json","utf8")); if(e.schema!==1 || e.state!=="READY") process.exit(1)'
       - name: Retain protected deployment evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
