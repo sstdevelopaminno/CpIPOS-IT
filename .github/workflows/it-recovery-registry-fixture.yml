@@ -210,10 +210,12 @@ jobs:
           test "$(grep -hEc '^[0-9a-f-]{36}$' "$tmp"/attempt.* | awk '{s+=$1} END{print s}')" = 1
           attempt="$(sql -Atc 'select attempt from cpi_checkpoint_private.state')"
           [[ "$attempt" =~ ^[0-9a-f-]{36}$ ]]
+          test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(1,repeat('a',64),1,repeat('b',64),'$attempt')")" = f
           test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),1,repeat('b',64),'$attempt')")" = 2
           test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(1,repeat('a',64),2,repeat('c',64),'$attempt')")" = f
           test "$(sql -Atc "select cpi_checkpoint_private.finalize(1,repeat('a',64),2,repeat('b',64),repeat('c',64),gen_random_uuid())")" = f
           test "$(sql -Atc "select cpi_checkpoint_private.finalize(1,repeat('a',64),2,repeat('b',64),repeat('c',64),'$attempt')")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),2,repeat('c',64),'$attempt') is null")" = t
           # Simulate lost finalization response: no acknowledgement, restart.
           docker restart "$name" >/dev/null
           ready
@@ -224,3 +226,10 @@ jobs:
           test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(1,repeat('a',64),2,repeat('c',64),'$attempt')")" = t
           test "$(sql -Atc "select cpi_checkpoint_private.begin_attempt(1,repeat('a',64),2,repeat('c',64)) is not null")" = t
           test "$(sql -Atc "select to_regprocedure('cpi_checkpoint_private.reserve(bigint,text,bigint,text)') is null and to_regprocedure('cpi_checkpoint_private.finalize(bigint,text,bigint,text,text)') is null")" = t
+          sql -f /fixture/health-checkpoint-authority-candidate.sql
+          test "$(sql -Atc "select has_function_privilege('cpi_checkpoint_publisher','cpi_checkpoint_private.finalize(bigint,text,bigint,text,text,uuid)','EXECUTE') or has_function_privilege('cpi_checkpoint_publisher','cpi_checkpoint_private.acknowledge(bigint,text,bigint,text,uuid)','EXECUTE') or has_function_privilege('cpi_checkpoint_verifier','cpi_checkpoint_private.reserve(bigint,text,bigint,text,uuid)','EXECUTE') or has_function_privilege('cpi_checkpoint_verifier','cpi_checkpoint_private.begin_attempt(bigint,text,bigint,text)','EXECUTE')")" = f
+          test "$(sql -Atc "select has_table_privilege('cpi_checkpoint_publisher','cpi_checkpoint_private.state','SELECT,UPDATE,INSERT,DELETE,TRUNCATE') or has_table_privilege('cpi_checkpoint_verifier','cpi_checkpoint_private.state','SELECT,UPDATE,INSERT,DELETE,TRUNCATE')")" = f
+          test "$(sql -qAtc "set session authorization cpi_checkpoint_publisher; select cpi_checkpoint_private.read_checkpoint()->>'committedThrough'")" = 2
+          test "$(sql -qAtc "set session authorization cpi_checkpoint_verifier; select cpi_checkpoint_private.read_checkpoint()->>'committedThrough'")" = 2
+          if sql -c "set session authorization cpi_checkpoint_publisher; select cpi_checkpoint_private.finalize(1,repeat('a',64),3,repeat('c',64),repeat('d',64),gen_random_uuid())"; then echo 'publisher unexpectedly finalized'; exit 1; fi
+          if sql -c "set session authorization cpi_checkpoint_verifier; select cpi_checkpoint_private.begin_attempt(1,repeat('a',64),2,repeat('c',64))"; then echo 'verifier unexpectedly acquired attempt'; exit 1; fi
