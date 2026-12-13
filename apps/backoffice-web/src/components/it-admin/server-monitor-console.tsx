@@ -86,13 +86,15 @@ export function ProviderStatusPanel({ language, compact = false }: { language: L
   const issues = providers?.filter(p => p.level !== "normal").length ?? 0;
   const activeIncidents = notices.filter(n=>n.kind==="incident");
   const scheduled = notices.filter(n=>n.kind==="maintenance");
+  const incomplete = providers?.some(p=>p.noticesComplete===false || p.level==="unknown") ?? false;
   return <section className={styles.panel} aria-label={th ? "สถานะผู้ให้บริการ" : "Provider status"}>
     <header className={styles.heading}><div><h3>{th ? "สถานะผู้ให้บริการและประกาศ" : "Provider status & notices"}</h3><small>{th ? "สถานะทั่วโลก · ไม่ใช่การยืนยันผลกระทบ CPI" : "Global status · CPI impact not confirmed"}</small></div>{!compact && <button type="button" disabled={loading} onClick={() => void refresh()}>{th ? "รีเฟรช" : "Refresh"}</button>}</header>
     <AlertRegistryPanel language={language}/>
     {unknown ? <p role="status">{loading ? (th ? "กำลังตรวจสอบ..." : "Checking...") : (th ? "ไม่สามารถยืนยันสถานะล่าสุดได้" : "Latest status unavailable")}</p> : <>
+      {incomplete && <p role="status">{th?"ข้อมูลประกาศบางส่วนไม่ครบ สถานะทางการไม่ใช่การยืนยันว่าไม่มีเหตุขัดข้อง":"Some notice feeds are incomplete; official status does not confirm zero incidents."}</p>}
       <div className={styles.providerSummary}>{providers?.map(p => <div className={styles.providerMini} key={p.name}><ServerIcon/><strong>{p.name}</strong><Badge level={p.level} language={language}/></div>)}</div>
       <div className={styles.summaryActions}>
-        <span role="status">{th ? "เหตุขัดข้อง" : "Incidents"}: {activeIncidents.length} · {th ? "บำรุงรักษา" : "Maintenance"}: {scheduled.length} · {th ? "ต้องตรวจสอบ" : "Review"}: {issues}</span>
+        <span role="status">{th ? "เหตุขัดข้อง" : "Incidents"}: {activeIncidents.length}{incomplete ? (th?" (ข้อมูลบางส่วน)":" (partial)") : ""} · {th ? "บำรุงรักษา" : "Maintenance"}: {scheduled.length} · {th ? "ต้องตรวจสอบ" : "Review"}: {issues}</span>
         <DetailDialog title={th ? "ประกาศและสถานะผู้ให้บริการ" : "Provider notices & status"} language={language} trigger={th ? "ดูประกาศทั้งหมด" : "View notices"}>
           {providers?.map(p=><div key={p.name} className={styles.provider}><ServerIcon/><div><strong>{p.name}</strong><small>{p.description} · <Stamp value={p.checkedAt} language={language}/></small></div><Badge level={p.level} language={language}/><a href={p.url} target="_blank" rel="noreferrer">{th ? "ต้นทาง" : "Source"}</a></div>)}
           {!notices.length && <p>{th ? "ไม่พบประกาศที่ยังไม่สิ้นสุดจากแหล่งที่อ่านได้" : "No open notices from available feeds."}</p>}
