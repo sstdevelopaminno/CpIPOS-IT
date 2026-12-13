@@ -35,7 +35,7 @@ export async function run(env=process.env) {
   if(env.CPI_PREVIEW_ATTESTATION!=="ISOLATED_PREVIEW_REVIEWED" || env.CPI_PREVIEW_ISOLATION_VERIFIED!=="true") throw Error("Owner must attest reviewed candidate and separately isolated preview configuration");
   if(!env.GH_TOKEN || !env.VERCEL_TOKEN) throw Error("Missing protected credential");
   const gh=(p)=>request("https://api.github.com","/repos/"+REPO+p,env.GH_TOKEN);
-  const vc=(p,m,b)=>request("https://api.vercel.com",p+"?teamId="+EXPECTED.teamId,env.VERCEL_TOKEN,m,b);
+  const vc=(p,m,b)=>request("https://api.vercel.com",p+(p.includes("?")?"&":"?")+"teamId="+EXPECTED.teamId,env.VERCEL_TOKEN,m,b);
   const readCandidate=async()=>{
     const pr=await gh("/pulls/"+number);
     const main=await gh("/git/ref/heads/main");
@@ -53,7 +53,7 @@ export async function run(env=process.env) {
   if(!/^dpl_[A-Za-z0-9]+$/.test(created.id||"")) throw Error("Missing deployment ID");
   console.log("Preview request submitted; ID "+created.id);
   for(let i=0;i<60;i++){
-    const d=await vc("/v13/deployments/"+created.id);
+    const d=await vc("/v13/deployments/"+created.id+"?withGitRepoInfo=true");
     const verified=validateDeployment(d,sha);
     if(verified.state==="READY"){console.log(JSON.stringify(verified));return;}
     if(["ERROR","CANCELED","BLOCKED"].includes(verified.state)) throw Error("Preview "+verified.state);
