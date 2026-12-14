@@ -1,5 +1,5 @@
 import {createHash,createPublicKey,type KeyObject} from "node:crypto";
-import {verifyReachabilityEnvelope} from "./trusted-reachability-envelope";
+import {verifyReachabilityEnvelope,verifyGenerationEnvelope} from "./trusted-reachability-envelope";
 
 export function healthKeyFingerprint(key:KeyObject):string{
  if(key.type!=="public"||key.asymmetricKeyType!=="ed25519")throw Error("invalid_public_key");
@@ -24,7 +24,7 @@ export function checkHealthRestoreFence(checkpoint:Checkpoint,local:LocalState,p
   const raw=local.latestEnvelope as {payload?:{issuedAt?:number}}|null;
   const issued=raw?.payload?.issuedAt;
   if(!counter(issued)||issued===0||issued>Date.now())return false;
-  return verifyReachabilityEnvelope(raw,pinnedPublicKey,local.accepted-1,issued)?.sequence===local.accepted&&healthEnvelopeDigest(raw,pinnedPublicKey)===checkpoint.envelopeDigest;
+  return verifyCheckpointEnvelope(raw,pinnedPublicKey,local.accepted-1,checkpoint.generation,issued)?.sequence===local.accepted&&healthEnvelopeDigest(raw,pinnedPublicKey,checkpoint.generation)===checkpoint.envelopeDigest;
  }catch{return false;}
 }
 
@@ -38,12 +38,15 @@ export function validateHealthSigningKey(privateKey:KeyObject,pinnedPublicKey:Ke
 }
 
 /** Canonical digest independent of JSONB property order. Verify before hashing. */
-export function healthEnvelopeDigest(raw:unknown,key:KeyObject):string|null{
+export function verifyCheckpointEnvelope(raw:unknown,key:KeyObject,last:number,generation:number,now:number){
+ return generation===1?verifyReachabilityEnvelope(raw,key,last,now):generation===2?verifyGenerationEnvelope(raw,key,last,generation,now):null;
+}
+export function healthEnvelopeDigest(raw:unknown,key:KeyObject,generation=1):string|null{
  try{
   const envelope=raw as {payload:{issuedAt:number};signature:string};
-  const payload=verifyReachabilityEnvelope(raw,key,0,envelope.payload.issuedAt);
+  const payload=verifyCheckpointEnvelope(raw,key,0,generation,envelope.payload.issuedAt);
   if(!payload)return null;
-  return createHash("sha256").update("CPI-HEALTH-CHECKPOINT-V1\n"+JSON.stringify({payload,signature:envelope.signature})).digest("hex");
+  return createHash("sha256").update((generation===1?"CPI-HEALTH-CHECKPOINT-V1\n":"CPI-HEALTH-CHECKPOINT-V2\n")+JSON.stringify({payload,signature:envelope.signature})).digest("hex");
  }catch{return null;}
 }
 
@@ -74,9 +77,9 @@ export function commitHealthCheckpoint(current:Checkpoint,generation:number,raw:
   if(current.enabled!==true||!counter(generation)||generation===0||current.generation!==generation||
      !counter(current.reservedThrough)||!counter(current.committedThrough)||
      current.reservedThrough!==current.committedThrough+1||current.keyFingerprint!==healthKeyFingerprint(key))return null;
-  const verified=verifyReachabilityEnvelope(raw,key,current.committedThrough,now);
+  const verified=verifyCheckpointEnvelope(raw,key,current.committedThrough,generation,now);
   if(!verified||verified.sequence!==current.reservedThrough)return null;
-  const digest=healthEnvelopeDigest(raw,key);
+  const digest=healthEnvelopeDigest(raw,key,generation);
   return digest?{...current,committedThrough:verified.sequence,envelopeDigest:digest}:null;
  }catch{return null;}
 }
@@ -94,6 +97,6 @@ export function checkHealthRotationRestoreFence(cp:Checkpoint,local:LocalState,c
    cp.committedThrough<anchor.sequence)return false;
   if(cp.committedThrough>anchor.sequence)return checkHealthRestoreFence(cp,local,currentKey);
   if(cp.envelopeDigest!==anchor.digest||cp.reservedThrough!==anchor.sequence)return false;
-  return checkHealthRestoreFence({...cp,keyFingerprint:healthKeyFingerprint(anchor.oldPublicKey)},local,anchor.oldPublicKey);
+  return checkHealthRestoreFence({...cp,generation:1,keyFingerprint:healthKeyFingerprint(anchor.oldPublicKey)},local,anchor.oldPublicKey);
  }catch{return false;}
 }

@@ -1,8 +1,8 @@
 import type {KeyObject} from "node:crypto";
 import {projectProtectedDatabaseReachability} from "./protected-health-evidence";
-import {signReachabilityEvidence,verifyReachabilityEnvelope} from "./trusted-reachability-envelope";
-import {checkHealthRotationRestoreFence,type HistoricalAnchor,validateHealthSigningKey,reserveHealthCheckpoint,commitHealthCheckpoint,healthEnvelopeDigest,type Checkpoint} from "./trusted-health-restore-fence";
-type Envelope=ReturnType<typeof signReachabilityEvidence>;
+import {signReachabilityEvidence,signGenerationEvidence} from "./trusted-reachability-envelope";
+import {checkHealthRotationRestoreFence,type HistoricalAnchor,validateHealthSigningKey,reserveHealthCheckpoint,commitHealthCheckpoint,healthEnvelopeDigest,verifyCheckpointEnvelope,type Checkpoint} from "./trusted-health-restore-fence";
+type Envelope=ReturnType<typeof signReachabilityEvidence>|ReturnType<typeof signGenerationEvidence>;
 type LocalState={allocated:number;accepted:number;latestEnvelope:unknown};
 export interface DualStoreDependencies {
  enabled:boolean;
@@ -53,13 +53,14 @@ export async function publishDualStoreHealth(d:DualStoreDependencies):Promise<Re
   if(sequence!==next.reservedThrough)return {status:"not_confirmed"};
   if(await d.local.allocateSequence()!==sequence)return {status:"not_confirmed"};
   const now=clock();
-  const envelope=signReachabilityEvidence(projectProtectedDatabaseReachability(raw,now),sequence,d.privateKey,now);
-  if(!verifyReachabilityEnvelope(envelope,d.pinnedPublicKey,cp.committedThrough,clock()))return {status:"not_confirmed"};
+  const evidence=projectProtectedDatabaseReachability(raw,now);
+  const envelope=cp.generation===1?signReachabilityEvidence(evidence,sequence,d.privateKey,now):signGenerationEvidence(evidence,sequence,cp.generation,d.privateKey,now);
+  if(!verifyCheckpointEnvelope(envelope,d.pinnedPublicKey,cp.committedThrough,cp.generation,clock()))return {status:"not_confirmed"};
   if(await d.local.persistVerifiedEnvelope(sequence,envelope)!==true)return {status:"not_confirmed"};
   const local=await d.local.readCommitted();
   if(local.allocated!==sequence||local.accepted!==sequence)return {status:"not_confirmed"};
   const committed=commitHealthCheckpoint(next,cp.generation,local.latestEnvelope,d.pinnedPublicKey,clock());
-  if(!committed?.envelopeDigest||committed.envelopeDigest!==healthEnvelopeDigest(envelope,d.pinnedPublicKey))return {status:"not_confirmed"};
+  if(!committed?.envelopeDigest||committed.envelopeDigest!==healthEnvelopeDigest(envelope,d.pinnedPublicKey,cp.generation))return {status:"not_confirmed"};
   if(await d.authority.finalize(next,committed.envelopeDigest,attempt)!==true)return {status:"not_confirmed"};
   const final=await d.authority.read();
   if(final.generation!==cp.generation||final.reservedThrough!==sequence||final.committedThrough!==sequence||final.envelopeDigest!==committed.envelopeDigest||!checkHealthRotationRestoreFence(final,await d.local.readCommitted(),d.pinnedPublicKey,d.historicalAnchor))return {status:"not_confirmed"};

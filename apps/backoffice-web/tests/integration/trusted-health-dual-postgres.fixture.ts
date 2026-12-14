@@ -6,7 +6,7 @@ import {publishDualStoreHealth} from "../../src/lib/trusted-health-dual-store";
 import {createIndependentHealthAuthority} from "../../src/lib/trusted-health-independent-authority";
 import {healthKeyFingerprint,type HistoricalAnchor,type Checkpoint} from "../../src/lib/trusted-health-restore-fence";
 import {createHealthRotationProof,verifyHealthRotationProof} from "../../src/lib/trusted-health-rotation-proof";
-import {verifyReachabilityEnvelope} from "../../src/lib/trusted-reachability-envelope";
+import {verifyReachabilityEnvelope,verifyGenerationEnvelope} from "../../src/lib/trusted-reachability-envelope";
 async function main(){
  const localName=process.argv[2],externalName=process.argv[3];
  if(!localName||!externalName||!/^cpi-dual-local-[0-9]+-[0-9]+$/.test(localName)||!/^cpi-dual-external-[0-9]+-[0-9]+$/.test(externalName))throw Error("invalid isolated containers");
@@ -126,11 +126,12 @@ async function main(){
   async reserve(cp:Checkpoint,a:string){const v=sql(externalName,"select "+prefix+"reserve("+args(cp)+","+q(a)+")","cpi_checkpoint_generation_two");return v?Number(v):null;},
   ...newVerifier
  };
+ execFileSync("docker",["exec",localName,"psql","-X","-U","postgres","-v","ON_ERROR_STOP=1","-f","/fixture/health-evidence-v2-candidate.sql"],{timeout:15000});
  const nextDeps:Parameters<typeof publishDualStoreHealth>[0]={
   ...deps,privateKey:nextKeys.privateKey,pinnedPublicKey:nextKeys.publicKey,historicalAnchor:anchor,authority:nextAuthority,
   local:{readCommitted:()=>localRead("cpi_health_checkpoint_reader"),
    async allocateSequence(){const cp=await nextAuthority.read();return Number(sql(localName,"select cpi_health_private.allocate_generation(2,"+n(cp.committedThrough)+")","cpi_health_generation_two"));},
-   async persistVerifiedEnvelope(sequence,envelope){assert.ok(verifyReachabilityEnvelope(envelope,nextKeys.publicKey,sequence-1));const literal=Buffer.from(JSON.stringify(envelope),"utf8").toString("hex");return sql(localName,"select cpi_health_private.persist_generation(2,"+n(sequence)+",convert_from(decode('"+literal+"','hex'),'UTF8')::jsonb)","cpi_health_generation_two")==="t";}
+   async persistVerifiedEnvelope(sequence,envelope){assert.ok(verifyGenerationEnvelope(envelope,nextKeys.publicKey,sequence-1,2));const literal=Buffer.from(JSON.stringify(envelope),"utf8").toString("hex");return sql(localName,"select cpi_health_private.persist_generation(2,"+n(sequence)+",convert_from(decode('"+literal+"','hex'),'UTF8')::jsonb)","cpi_health_generation_two")==="t";}
   }
  };
  assert.deepEqual(await publishDualStoreHealth({...nextDeps,historicalAnchor:undefined}),{status:"not_confirmed"});
@@ -139,8 +140,10 @@ async function main(){
  for(const sequence of [4,5]){
   assert.deepEqual(await publishDualStoreHealth(nextDeps),{status:"checkpoint_committed",sequence,generation:2});
   const latest=(await localRead("cpi_health_checkpoint_reader")).latestEnvelope;
-  assert.equal(verifyReachabilityEnvelope(latest,nextKeys.publicKey,sequence-1)?.sequence,sequence);
-  assert.equal(verifyReachabilityEnvelope(latest,publicKey,sequence-1),null);
+  assert.equal(verifyGenerationEnvelope(latest,nextKeys.publicKey,sequence-1,2)?.sequence,sequence);
+  assert.equal(verifyGenerationEnvelope(latest,publicKey,sequence-1,2),null);
+  assert.equal(verifyReachabilityEnvelope(latest,nextKeys.publicKey,sequence-1),null);
+  assert.equal(verifyGenerationEnvelope(latest,nextKeys.publicKey,sequence-1,3),null);
  }
  assert.equal((await nextAuthority.read()).committedThrough,5);
  console.log("Generation two signed publication and old-key rejection passed");

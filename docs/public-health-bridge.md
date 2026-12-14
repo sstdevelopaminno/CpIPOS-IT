@@ -79,3 +79,6 @@ The candidate publisher permits historical verification only at an independently
 
 ## Generation-bound envelope v2 candidate
 Separate signature domain and strict generation field; unit regression rejects wrong generation, tampering, replay, stale evidence, wrong key and v1/v2 substitution. Not wired to the existing publisher or SQL persistence yet. No durable rotation journal or production changes in this increment.
+
+## V2 publisher and persistence candidate
+Generation one retains V1; generation two signs V2, verifies the expected generation, computes a separate V2 checkpoint digest and rejects V1 after the historical anchor. Local SQL accepts only V2 generation two in its fenced writer, with original shape/time checks and exact next sequence. Independent authority uses the updated checkpoint verification. Two-container fixture now expects V2 sequences 4 and 5. Durable authenticated rotation journal and independent runtime coordinator remain pending; no production change.
