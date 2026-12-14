@@ -257,7 +257,7 @@ jobs:
           done
           mkdir -p "$tmp/src/lib" "$tmp/tests/integration"
           echo '{"type":"module"}' > "$tmp/package.json"
-          for f in protected-health-evidence trusted-reachability-envelope trusted-health-restore-fence trusted-health-dual-store trusted-health-independent-authority trusted-health-rotation-proof; do
+          for f in protected-health-evidence trusted-reachability-envelope trusted-health-restore-fence trusted-health-dual-store trusted-health-independent-authority trusted-health-rotation-proof trusted-health-rotation-coordinator; do
             sed -E 's@(from "\./[a-z-]+)"@\1.ts"@g' "apps/backoffice-web/src/lib/$f.ts" > "$tmp/src/lib/$f.ts"
           done
           sed -E 's@(from "\.\./\.\./src/lib/[a-z-]+)"@\1.ts"@g' apps/backoffice-web/tests/integration/trusted-health-dual-postgres.fixture.ts > "$tmp/tests/integration/trusted-health-dual-postgres.fixture.ts"
