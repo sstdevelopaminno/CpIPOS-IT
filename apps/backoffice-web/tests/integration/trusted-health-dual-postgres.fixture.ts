@@ -98,7 +98,7 @@ async function main(){
  const proofDigest=verifiedRotationJournalDigest(proof,await authority.read(),await localRead("cpi_health_checkpoint_reader"),publicKey,nextKeys.publicKey,nextFingerprint);
  assert.ok(proofDigest);
  assert.equal(verifiedRotationJournalDigest({...proof,newSignature:"A".repeat(86)},await authority.read(),await localRead("cpi_health_checkpoint_reader"),publicKey,nextKeys.publicKey,nextFingerprint),null);
- const journalRead=()=>JSON.parse(sql(externalName,"select "+prefix+"read_rotation_journal()","cpi_checkpoint_rotation_admin"));
+ const journalRead=()=>JSON.parse(sql(externalName,"select coalesce("+prefix+"read_rotation_journal(),'null'::jsonb)","cpi_checkpoint_rotation_admin"));
  const advance=(phase:number,digest=proofDigest)=>sql(externalName,"select "+prefix+"advance_rotation_journal("+[n(phase),q(digest),stageArgs].join(",")+")","cpi_checkpoint_rotation_admin");
  const enableArgs=[q(nextFingerprint),n(frozen.committedThrough),q(frozen.envelopeDigest)].join(",");
  // Fixture-only owner reads expose the additional fence columns; production
