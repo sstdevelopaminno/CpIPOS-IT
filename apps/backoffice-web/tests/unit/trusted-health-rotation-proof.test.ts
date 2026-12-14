@@ -1,6 +1,6 @@
 import {generateKeyPairSync} from "node:crypto";
 import {describe,it,expect} from "vitest";
-import {createHealthRotationProof,verifyHealthRotationProof} from "../../src/lib/trusted-health-rotation-proof";
+import {createHealthRotationProof,verifyHealthRotationProof,verifiedRotationJournalDigest} from "../../src/lib/trusted-health-rotation-proof";
 import {healthKeyFingerprint,healthEnvelopeDigest,type Checkpoint} from "../../src/lib/trusted-health-restore-fence";
 import {signReachabilityEvidence} from "../../src/lib/trusted-reachability-envelope";
 function fixture(){
@@ -31,5 +31,25 @@ describe("offline dual-key rotation proof",()=>{
   expect(verifyHealthRotationProof(f.proof,f.cp,f.local,f.old.publicKey,f.old.publicKey,f.pending)).toBeNull();
   expect(verifyHealthRotationProof({...f.proof,oldSignature:"A".repeat(86)},f.cp,f.local,f.old.publicKey,f.next.publicKey,f.pending)).toBeNull();
   expect(verifyHealthRotationProof({...f.proof,newSignature:"A".repeat(86)},f.cp,f.local,f.old.publicKey,f.next.publicKey,f.pending)).toBeNull();
+ });
+});
+
+describe("verified rotation journal digest",()=>{
+ it("canonicalizes reordered proof and transition fields",()=>{
+  const f=fixture(),p=f.proof!;
+  const digest=(raw:unknown)=>verifiedRotationJournalDigest(raw,f.cp,f.local,f.old.publicKey,f.next.publicKey,f.pending);
+  const reordered={newSignature:p.newSignature,oldSignature:p.oldSignature,transition:Object.fromEntries(Object.entries(p.transition).reverse())};
+  expect(digest(p)).toMatch(/^[a-f0-9]{64}$/);
+  expect(digest(reordered)).toBe(digest(p));
+  expect(digest({...p,newSignature:"A".repeat(86)})).toBeNull();
+  expect(digest({...p,transition:{...p.transition,sequence:8}})).toBeNull();
+  expect(digest({...p,extra:true})).toBeNull();
+  expect(digest(null)).toBeNull();
+ });
+ it("rejects inconsistent independently obtained state",()=>{
+  const f=fixture();
+  expect(verifiedRotationJournalDigest(f.proof,{...f.cp,enabled:true},f.local,f.old.publicKey,f.next.publicKey,f.pending)).toBeNull();
+  expect(verifiedRotationJournalDigest(f.proof,f.cp,{...f.local,accepted:6},f.old.publicKey,f.next.publicKey,f.pending)).toBeNull();
+  expect(verifiedRotationJournalDigest(f.proof,f.cp,f.local,f.old.publicKey,f.old.publicKey,f.pending)).toBeNull();
  });
 });
