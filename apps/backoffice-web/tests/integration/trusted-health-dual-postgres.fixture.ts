@@ -2,6 +2,7 @@
 import {execFileSync} from "node:child_process";
 import {generateKeyPairSync} from "node:crypto";
 import assert from "node:assert/strict";
+import {initializeRotationJournal,advanceRotationPhase} from "../../src/lib/trusted-health-rotation-coordinator";
 import {publishDualStoreHealth} from "../../src/lib/trusted-health-dual-store";
 import {createIndependentHealthAuthority} from "../../src/lib/trusted-health-independent-authority";
 import {healthKeyFingerprint,type HistoricalAnchor,type Checkpoint} from "../../src/lib/trusted-health-restore-fence";
@@ -99,34 +100,46 @@ async function main(){
  assert.equal(verifiedRotationJournalDigest({...proof,newSignature:"A".repeat(86)},await authority.read(),await localRead("cpi_health_checkpoint_reader"),publicKey,nextKeys.publicKey,nextFingerprint),null);
  const journalRead=()=>JSON.parse(sql(externalName,"select "+prefix+"read_rotation_journal()","cpi_checkpoint_rotation_admin"));
  const advance=(phase:number,digest=proofDigest)=>sql(externalName,"select "+prefix+"advance_rotation_journal("+[n(phase),q(digest),stageArgs].join(",")+")","cpi_checkpoint_rotation_admin");
- assert.equal(sql(externalName,"select "+prefix+"record_rotation_journal("+stageArgs+","+q(proofDigest)+")","cpi_checkpoint_rotation_admin"),"t");
+ const enableArgs=[q(nextFingerprint),n(frozen.committedThrough),q(frozen.envelopeDigest)].join(",");
+ // Fixture-only owner reads expose the additional fence columns; production
+ // requires dedicated restricted read capabilities and authenticated adapters.
+ const coordinator:Parameters<typeof advanceRotationPhase>[0]={
+  enabled:true,oldPublicKey:publicKey,newPublicKey:nextKeys.publicKey,
+  async readExternal(){return JSON.parse(sql(externalName,"select jsonb_build_object('enabled',enabled,'generation',generation,'keyFingerprint',key_fingerprint,'reservedThrough',reserved,'committedThrough',committed,'envelopeDigest',digest,'pendingKeyFingerprint',pending_key_fingerprint,'attemptPending',attempt is not null) from "+prefix+"state"));},
+  async readLocal(){return JSON.parse(sql(localName,"select cpi_health_private.read_committed() || jsonb_build_object('generation',generation,'writesEnabled',writes_enabled,'activeKeyFingerprint',active_key_fingerprint) from cpi_health_private.replay_state"));},
+  async readJournal(){return journalRead();},
+  async recordJournal(j){return sql(externalName,"select "+prefix+"record_rotation_journal("+[q(j.old_key),q(j.new_key),n(j.anchor_sequence),q(j.anchor_digest),q(j.proof_digest)].join(",")+")","cpi_checkpoint_rotation_admin")==="t";},
+  async stageExternal(){return sql(externalName,"select "+prefix+"stage_generation_two("+stageArgs+")","cpi_checkpoint_rotation_admin")==="t";},
+  async stageLocal(){return sql(localName,"select cpi_health_private.stage_generation_two("+q(nextFingerprint)+",3)","cpi_health_rotation_admin")==="t";},
+  async enableLocal(){return sql(localName,"select cpi_health_private.enable_generation_two("+q(nextFingerprint)+",3)","cpi_health_rotation_admin")==="t";},
+  async enableExternal(){return sql(externalName,"select "+prefix+"enable_generation_two("+enableArgs+")","cpi_checkpoint_rotation_admin")==="t";},
+  async advanceJournal(j){return advance(j.phase,j.proof_digest)==="t";}
+ };
+ assert.deepEqual(await initializeRotationJournal(coordinator,proof),{status:"journal_confirmed",proofDigest});
+ assert.deepEqual(await initializeRotationJournal(coordinator,proof),{status:"journal_confirmed",proofDigest});
  assert.equal(sql(externalName,"select "+prefix+"record_rotation_journal("+stageArgs+","+q(proofDigest)+")","cpi_checkpoint_rotation_admin"),"f");
  assert.equal(journalRead().phase,0);
- assert.equal(journalRead().proof_digest,proofDigest);
  assert.equal(advance(0),"f");
  assert.throws(()=>sql(externalName,"select "+prefix+"read_rotation_journal()","cpi_checkpoint_verifier"));
- const enableArgs=[q(nextFingerprint),n(frozen.committedThrough),q(frozen.envelopeDigest)].join(",");
- assert.equal(sql(externalName,"select "+prefix+"stage_generation_two("+stageArgs+")","cpi_checkpoint_rotation_admin"),"t");
+ assert.deepEqual(await advanceRotationPhase(coordinator,proof),{status:"phase_confirmed",phase:1});
  assert.equal((await authority.read()).enabled,false);
  assert.equal(sql(localName,"select cpi_health_private.allocate_generation(2,3) is null","cpi_health_generation_two"),"t");
- assert.equal(advance(1),"f");
- assert.equal(advance(0,"a".repeat(64)),"f");
- assert.equal(advance(0),"t");
  assert.equal(advance(0),"f");
- // Simulated interruption after external staging: persist both sides disabled across restart.
- execFileSync("docker",["restart",externalName],{timeout:30000});
- for(let i=0;i<60;i++){try{execFileSync("docker",["exec",externalName,"pg_isready","-U","postgres"],{stdio:"ignore",timeout:2000});break;}catch{await new Promise(resolve=>setTimeout(resolve,1000));}}
- assert.equal((await authority.read()).generation,2);
- assert.equal((await authority.read()).enabled,false);
+ assert.equal(advance(1,"a".repeat(64)),"f");
+ // Restart both stores between acknowledged phases.
+ for(const name of [externalName,localName]){
+  execFileSync("docker",["restart",name],{timeout:30000});
+  for(let i=0;i<60;i++){try{execFileSync("docker",["exec",name,"pg_isready","-U","postgres"],{stdio:"ignore",timeout:2000});break;}catch{await new Promise(resolve=>setTimeout(resolve,1000));}}
+  execFileSync("docker",["exec",name,"pg_isready","-U","postgres"],{timeout:5000});
+ }
  assert.equal(journalRead().phase,1);
  assert.equal(journalRead().proof_digest,proofDigest);
- assert.equal(sql(localName,"select cpi_health_private.stage_generation_two("+q(nextFingerprint)+",3)","cpi_health_rotation_admin"),"t");
+ assert.deepEqual(await advanceRotationPhase({...coordinator},proof),{status:"phase_confirmed",phase:2});
  assert.equal(sql(localName,"select cpi_health_private.allocate_generation(2,3) is null","cpi_health_generation_two"),"t");
- assert.equal(advance(1),"t");
- assert.equal(sql(localName,"select cpi_health_private.enable_generation_two("+q(nextFingerprint)+",3)","cpi_health_rotation_admin"),"t");
- assert.equal(advance(2),"t");
+ assert.deepEqual(await advanceRotationPhase(coordinator,proof),{status:"phase_confirmed",phase:3});
  assert.equal(advance(3),"f");
- assert.equal(sql(externalName,"select "+prefix+"enable_generation_two("+enableArgs+")","cpi_checkpoint_rotation_admin"),"t");
+ assert.deepEqual(await advanceRotationPhase(coordinator,proof),{status:"phase_confirmed",phase:4});
+ assert.deepEqual(await advanceRotationPhase(coordinator,proof),{status:"phase_confirmed",phase:4});
  assert.equal((await authority.read()).generation,2);
  assert.equal((await authority.read()).committedThrough,3);
  assert.equal((await authority.read()).envelopeDigest,frozen.envelopeDigest);
@@ -134,7 +147,7 @@ async function main(){
  assert.equal(verifyReachabilityEnvelope((await localRead("cpi_health_checkpoint_reader")).latestEnvelope,publicKey,2)?.sequence,3);
  assert.throws(()=>sql(localName,"select cpi_health_private.allocate_generation(2,3)","cpi_health_generation_one"));
  assert.throws(()=>sql(externalName,"select "+prefix+"begin_attempt(2,"+q(nextFingerprint)+",3,"+q(frozen.envelopeDigest)+")","cpi_checkpoint_publisher"));
- assert.equal(advance(3),"t");
+ assert.equal(advance(3),"f");
  assert.equal(journalRead().phase,4);
  assert.equal(advance(4),"f");
  assert.ok(frozen.envelopeDigest);
