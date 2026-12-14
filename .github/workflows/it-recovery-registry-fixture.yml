@@ -7,7 +7,7 @@ permissions:
 jobs:
   postgres17:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -25,3 +25,240 @@ jobs:
             sleep 1
           done
           docker exec "$name" psql -X -U postgres -v ON_ERROR_STOP=1 -f /fixture/it-user-recovery-registry-assertions.sql
+      - name: Run isolated PG17 availability privilege assertions
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="cpi-availability-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run -d --rm --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+          for i in {1..60}; do
+            if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$name" pg_isready -U postgres
+          sql() { docker exec -i "$name" psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
+          sql -f /fixture/public-availability-fixture.sql
+          # A PUBLIC grant in a usable schema must reject the candidate atomically.
+          sql -c 'grant execute on function public.fixture_private_rpc() to public'
+          expect_reject() {
+            if sql -f /fixture/public-availability-probe-candidate.sql > /tmp/cpi-probe-reject.log 2>&1; then
+              echo "Unsafe candidate unexpectedly succeeded"; exit 1
+            fi
+            grep -q CPI_PROBE_UNSAFE_EFFECTIVE_PRIVILEGES /tmp/cpi-probe-reject.log
+            test "$(sql -Atc "select count(*) from pg_roles where rolname='cpi_availability_probe'")" = 0
+            test "$(sql -Atc "select to_regprocedure('public.cpi_availability_probe()') is null")" = t
+          }
+          expect_reject
+          sql -c 'revoke execute on function public.fixture_private_rpc() from public; grant usage on schema net to public'
+          expect_reject
+          sql -c 'revoke usage on schema net from public; grant select(secret) on public.fixture_customer to public'
+          expect_reject
+          sql -c 'revoke select(secret) on public.fixture_customer from public'
+          sql -f /fixture/public-availability-probe-candidate.sql
+          sql -f /fixture/public-availability-assertions.sql
+      - name: Run isolated PG17 replay store concurrency and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="cpi-replay-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tmp="$(mktemp -d)"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+          ready() {
+            for i in {1..60}; do
+              if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          ready
+          sql() { docker exec -i "$name" psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
+          sql -f /fixture/health-replay-fixture.sql
+          sql -f /fixture/health-replay-store-candidate.sql
+          sql -f /fixture/health-replay-assertions.sql
+          pids=()
+          for i in {1..16}; do
+            sql -Atc 'select cpi_health_private.allocate_sequence()' > "$tmp/alloc.$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          diff <(seq 1 16) <(sort -n "$tmp"/alloc.*)
+          pids=()
+          for i in {1..16}; do
+            sql -Atc 'select cpi_health_private.accept_sequence(16)' > "$tmp/accept.$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc t "$tmp"/accept.* | awk '{s+=$1} END{print s}')" = 1
+          test "$(sql -Atc 'select cpi_health_private.accept_sequence(15)')" = f
+          test "$(sql -Atc 'select cpi_health_private.accept_sequence(17)')" = f
+          test "$(sql -Atc 'select cpi_health_private.allocate_sequence()')" = 17
+          sql -c 'begin; select cpi_health_private.accept_sequence(17); rollback;'
+          test "$(sql -Atc 'select accepted from cpi_health_private.replay_state')" = 16
+          docker restart "$name" >/dev/null
+          ready
+          test "$(sql -Atc 'select allocated||'"'"':'"'"'||accepted from cpi_health_private.replay_state')" = '17:16'
+          test "$(sql -Atc 'select cpi_health_private.accept_sequence(16)')" = f
+          test "$(sql -Atc 'select cpi_health_private.accept_sequence(17)')" = t
+          test "$(sql -Atc 'select cpi_health_private.allocate_sequence()')" = 18
+      - name: Run isolated PG17 atomic evidence persistence
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="cpi-persistence-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+          ready() {
+            for i in {1..60}; do
+              if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          ready
+          sql() { docker exec -i "$name" psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
+          sql -f /fixture/health-replay-fixture.sql
+          sql -f /fixture/health-replay-store-candidate.sql
+          sql -f /fixture/health-evidence-persistence-candidate.sql
+          sql -f /fixture/health-evidence-persistence-assertions.sql
+          docker restart "$name" >/dev/null
+          ready
+          test "$(sql -Atc "select accepted=2 and latest_envelope#>>'{payload,sequence}'='2' from cpi_health_private.replay_state")" = t
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Run isolated real Ed25519 to PG17 publisher fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="cpi-signed-fixture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tmp="$(mktemp -d)"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+          for i in {1..60}; do
+            if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$name" pg_isready -U postgres
+          for f in health-replay-fixture health-replay-store-candidate health-evidence-persistence-candidate health-worker-authorization-candidate health-worker-authorization-assertions; do
+            docker exec "$name" psql -X -U postgres -v ON_ERROR_STOP=1 -f "/fixture/$f.sql"
+          done
+          mkdir -p "$tmp/src/lib" "$tmp/tests/integration"
+          echo '{"type":"module"}' > "$tmp/package.json"
+          for f in protected-health-evidence trusted-reachability-envelope trusted-health-publisher; do
+            sed -E 's@(from "\./[a-z-]+)"@\1.ts"@g' "apps/backoffice-web/src/lib/$f.ts" > "$tmp/src/lib/$f.ts"
+          done
+          sed -E 's@(from "\.\./\.\./src/lib/[a-z-]+)"@\1.ts"@g' apps/backoffice-web/tests/integration/trusted-publisher-postgres.fixture.ts > "$tmp/tests/integration/trusted-publisher-postgres.fixture.ts"
+          node --experimental-strip-types "$tmp/tests/integration/trusted-publisher-postgres.fixture.ts" "$name"
+      - name: Run independent PG17 checkpoint CAS concurrency and restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="cpi-checkpoint-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tmp="$(mktemp -d)"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+          ready() {
+            for i in {1..60}; do
+              if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          ready
+          sql() { docker exec -i "$name" psql -X -U postgres -v ON_ERROR_STOP=1 "$@"; }
+          sql -f /fixture/health-replay-fixture.sql
+          sql -f /fixture/health-external-checkpoint-candidate.sql
+          sql -c "insert into cpi_checkpoint_private.state(singleton,generation,key_fingerprint,enabled) values(true,1,repeat('a',64),true)"
+          pids=()
+          for i in {1..16}; do
+            sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),0,null)" > "$tmp/reserve.$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc 1 "$tmp"/reserve.* | awk '{s+=$1} END{print s}')" = 1
+          test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),1,null) is null")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.finalize(2,repeat('a',64),1,null,repeat('b',64))")" = f
+          sql -c "begin; select cpi_checkpoint_private.finalize(1,repeat('a',64),1,null,repeat('b',64)); rollback;"
+          docker restart "$name" >/dev/null
+          ready
+          test "$(sql -Atc 'select reserved=1 and committed=0 and digest is null from cpi_checkpoint_private.state')" = t
+          pids=()
+          for i in {1..16}; do
+            sql -Atc "select cpi_checkpoint_private.finalize(1,repeat('a',64),1,null,repeat('b',64))" > "$tmp/commit.$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc t "$tmp"/commit.* | awk '{s+=$1} END{print s}')" = 1
+          docker restart "$name" >/dev/null
+          ready
+          test "$(sql -Atc "select reserved=1 and committed=1 and digest=repeat('b',64) from cpi_checkpoint_private.state")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),1,repeat('c',64)) is null")" = t
+          sql -c 'update cpi_checkpoint_private.state set enabled=false'
+          test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),1,repeat('b',64)) is null")" = t
+          test "$(sql -Atc "select has_schema_privilege('anon','cpi_checkpoint_private','USAGE') or has_schema_privilege('authenticated','cpi_checkpoint_private','USAGE') or has_schema_privilege('service_role','cpi_checkpoint_private','USAGE')")" = f
+          # Upgrade the completed, quiescent fixture to the fenced candidate.
+          sql -f /fixture/health-checkpoint-attempt-fence-candidate.sql
+          sql -c 'update cpi_checkpoint_private.state set enabled=true'
+          pids=()
+          for i in {1..16}; do
+            sql -Atc "select cpi_checkpoint_private.begin_attempt(1,repeat('a',64),1,repeat('b',64))" > "$tmp/attempt.$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hEc '^[0-9a-f-]{36}$' "$tmp"/attempt.* | awk '{s+=$1} END{print s}')" = 1
+          attempt="$(sql -Atc 'select attempt from cpi_checkpoint_private.state')"
+          [[ "$attempt" =~ ^[0-9a-f-]{36}$ ]]
+          test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(1,repeat('a',64),1,repeat('b',64),'$attempt')")" = f
+          test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),1,repeat('b',64),'$attempt')")" = 2
+          test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(1,repeat('a',64),2,repeat('c',64),'$attempt')")" = f
+          test "$(sql -Atc "select cpi_checkpoint_private.finalize(1,repeat('a',64),2,repeat('b',64),repeat('c',64),gen_random_uuid())")" = f
+          test "$(sql -Atc "select cpi_checkpoint_private.finalize(1,repeat('a',64),2,repeat('b',64),repeat('c',64),'$attempt')")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.reserve(1,repeat('a',64),2,repeat('c',64),'$attempt') is null")" = t
+          # Simulate lost finalization response: no acknowledgement, restart.
+          docker restart "$name" >/dev/null
+          ready
+          test "$(sql -Atc "select reserved=2 and committed=2 and attempt='$attempt'::uuid from cpi_checkpoint_private.state")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.begin_attempt(1,repeat('a',64),2,repeat('c',64)) is null")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(2,repeat('a',64),2,repeat('c',64),'$attempt')")" = f
+          test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(1,repeat('a',64),2,repeat('c',64),gen_random_uuid())")" = f
+          test "$(sql -Atc "select cpi_checkpoint_private.acknowledge(1,repeat('a',64),2,repeat('c',64),'$attempt')")" = t
+          test "$(sql -Atc "select cpi_checkpoint_private.begin_attempt(1,repeat('a',64),2,repeat('c',64)) is not null")" = t
+          test "$(sql -Atc "select to_regprocedure('cpi_checkpoint_private.reserve(bigint,text,bigint,text)') is null and to_regprocedure('cpi_checkpoint_private.finalize(bigint,text,bigint,text,text)') is null")" = t
+          sql -f /fixture/health-checkpoint-authority-candidate.sql
+          test "$(sql -Atc "select has_function_privilege('cpi_checkpoint_publisher','cpi_checkpoint_private.finalize(bigint,text,bigint,text,text,uuid)','EXECUTE') or has_function_privilege('cpi_checkpoint_publisher','cpi_checkpoint_private.acknowledge(bigint,text,bigint,text,uuid)','EXECUTE') or has_function_privilege('cpi_checkpoint_verifier','cpi_checkpoint_private.reserve(bigint,text,bigint,text,uuid)','EXECUTE') or has_function_privilege('cpi_checkpoint_verifier','cpi_checkpoint_private.begin_attempt(bigint,text,bigint,text)','EXECUTE')")" = f
+          test "$(sql -Atc "select has_table_privilege('cpi_checkpoint_publisher','cpi_checkpoint_private.state','SELECT,UPDATE,INSERT,DELETE,TRUNCATE') or has_table_privilege('cpi_checkpoint_verifier','cpi_checkpoint_private.state','SELECT,UPDATE,INSERT,DELETE,TRUNCATE')")" = f
+          test "$(sql -qAtc "set session authorization cpi_checkpoint_publisher; select cpi_checkpoint_private.read_checkpoint()->>'committedThrough'")" = 2
+          test "$(sql -qAtc "set session authorization cpi_checkpoint_verifier; select cpi_checkpoint_private.read_checkpoint()->>'committedThrough'")" = 2
+          if sql -c "set session authorization cpi_checkpoint_publisher; select cpi_checkpoint_private.finalize(1,repeat('a',64),3,repeat('c',64),repeat('d',64),gen_random_uuid())"; then echo 'publisher unexpectedly finalized'; exit 1; fi
+          if sql -c "set session authorization cpi_checkpoint_verifier; select cpi_checkpoint_private.begin_attempt(1,repeat('a',64),2,repeat('c',64))"; then echo 'verifier unexpectedly acquired attempt'; exit 1; fi
+      - name: Run two isolated PG17 signed evidence and authority E2E
+        shell: bash
+        run: |
+          set -euo pipefail
+          local_name="cpi-dual-local-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          external_name="cpi-dual-external-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          tmp="$(mktemp -d)"
+          trap 'docker rm -f "$local_name" "$external_name" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          for name in "$local_name" "$external_name"; do
+            docker run -d --name "$name" --network none -e POSTGRES_HOST_AUTH_METHOD=trust -v "$PWD/supabase/verification:/fixture:ro" postgres:17 >/dev/null
+            for i in {1..60}; do
+              if docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+              sleep 1
+            done
+            docker exec "$name" pg_isready -U postgres
+          done
+          for f in health-replay-fixture health-replay-store-candidate health-evidence-persistence-candidate health-worker-authorization-candidate health-checkpoint-reader-candidate; do
+            docker exec "$local_name" psql -X -U postgres -v ON_ERROR_STOP=1 -f "/fixture/$f.sql"
+          done
+          for f in health-replay-fixture health-external-checkpoint-candidate health-checkpoint-attempt-fence-candidate health-checkpoint-authority-candidate; do
+            docker exec "$external_name" psql -X -U postgres -v ON_ERROR_STOP=1 -f "/fixture/$f.sql"
+          done
+          mkdir -p "$tmp/src/lib" "$tmp/tests/integration"
+          echo '{"type":"module"}' > "$tmp/package.json"
+          for f in protected-health-evidence trusted-reachability-envelope trusted-health-restore-fence trusted-health-dual-store trusted-health-independent-authority trusted-health-rotation-proof trusted-health-rotation-coordinator; do
+            sed -E 's@(from "\./[a-z-]+)"@\1.ts"@g' "apps/backoffice-web/src/lib/$f.ts" > "$tmp/src/lib/$f.ts"
+          done
+          sed -E 's@(from "\.\./\.\./src/lib/[a-z-]+)"@\1.ts"@g' apps/backoffice-web/tests/integration/trusted-health-dual-postgres.fixture.ts > "$tmp/tests/integration/trusted-health-dual-postgres.fixture.ts"
+          node --experimental-strip-types "$tmp/tests/integration/trusted-health-dual-postgres.fixture.ts" "$local_name" "$external_name"
