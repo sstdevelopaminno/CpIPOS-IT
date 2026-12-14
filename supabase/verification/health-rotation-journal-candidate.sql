@@ -34,4 +34,37 @@ $$;
 alter function cpi_checkpoint_private.record_rotation_journal(text,text,bigint,text,text) owner to cpi_checkpoint_owner;
 revoke all on function cpi_checkpoint_private.record_rotation_journal(text,text,bigint,text,text) from public,anon,authenticated,service_role,cpi_checkpoint_publisher,cpi_checkpoint_verifier,cpi_checkpoint_generation_two;
 grant execute on function cpi_checkpoint_private.record_rotation_journal(text,text,bigint,text,text) to cpi_checkpoint_rotation_admin;
+-- Phase 0: frozen external anchor; 1: external staged; 2: local staged
+-- 3: local enabled; 4: external enabled. Local phases require independent
+-- read-back by the trusted coordinator; this SQL cannot attest remote state.
+create function cpi_checkpoint_private.advance_rotation_journal(expected_phase integer, expected_proof text, expected_old text, expected_new text, expected_seq bigint, expected_digest text)
+returns boolean language plpgsql security definer set search_path=pg_catalog as $
+begin
+ if expected_phase is null or expected_phase not between 0 and 3 then return false; end if;
+ perform 1 from cpi_checkpoint_private.state s where s.singleton
+ and s.generation=2 and s.key_fingerprint=expected_new
+ and s.historical_key_fingerprint=expected_old and s.rotation_anchor_sequence=expected_seq
+ and s.rotation_anchor_digest is not distinct from expected_digest
+ and s.reserved=expected_seq and s.committed=expected_seq
+ and s.digest is not distinct from expected_digest and s.attempt is null
+ and s.pending_key_fingerprint is null and s.enabled=(expected_phase=3)
+ for update;
+ if not found then return false; end if;
+ update cpi_checkpoint_private.rotation_journal j set phase=expected_phase+1
+ where j.singleton and j.phase=expected_phase and j.proof_digest=expected_proof
+ and j.old_key=expected_old and j.new_key=expected_new and j.anchor_sequence=expected_seq
+ and j.anchor_digest is not distinct from expected_digest;
+ return found;
+end
+$;
+alter function cpi_checkpoint_private.advance_rotation_journal(integer,text,text,text,bigint,text) owner to cpi_checkpoint_owner;
+revoke all on function cpi_checkpoint_private.advance_rotation_journal(integer,text,text,text,bigint,text) from public,anon,authenticated,service_role,cpi_checkpoint_publisher,cpi_checkpoint_verifier,cpi_checkpoint_generation_two;
+grant execute on function cpi_checkpoint_private.advance_rotation_journal(integer,text,text,text,bigint,text) to cpi_checkpoint_rotation_admin;
+create function cpi_checkpoint_private.read_rotation_journal()
+returns jsonb language sql stable security definer set search_path=pg_catalog as $
+ select to_jsonb(j) - 'singleton' from cpi_checkpoint_private.rotation_journal j where singleton
+$;
+alter function cpi_checkpoint_private.read_rotation_journal() owner to cpi_checkpoint_owner;
+revoke all on function cpi_checkpoint_private.read_rotation_journal() from public,anon,authenticated,service_role,cpi_checkpoint_publisher,cpi_checkpoint_verifier,cpi_checkpoint_generation_two;
+grant execute on function cpi_checkpoint_private.read_rotation_journal() to cpi_checkpoint_rotation_admin;
 commit;
