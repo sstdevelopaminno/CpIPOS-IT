@@ -200,6 +200,14 @@ async function main(){
   const e=await coordinator.readExternal(),l=await coordinator.readLocal();
   assert.equal(e.generation,2);
   assert.equal(e.enabled,phase===3);
+  if(phase===3){
+   // Raw rotation state is enabled, but publisher-facing authority must
+   // remain fenced until the matching journal completion commits.
+   assert.equal((await read("cpi_checkpoint_generation_two")).enabled,false);
+   assert.equal(sql(externalName,"select "+prefix+"begin_attempt(2,"+q(nextFingerprint)+",3,"+q(frozen.envelopeDigest)+") is null","cpi_checkpoint_generation_two"),"t");
+   assert.equal((await coordinator.readExternal()).attemptPending,false);
+   assert.equal(journalRead().phase,3);
+  }
   assert.equal(e.keyFingerprint,nextFingerprint);
   assert.equal(e.pendingKeyFingerprint,null);
   assert.equal(e.attemptPending,false);
