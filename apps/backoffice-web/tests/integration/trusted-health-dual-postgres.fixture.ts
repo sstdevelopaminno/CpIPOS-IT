@@ -178,11 +178,45 @@ async function main(){
  }
  assert.equal(journalRead().phase,1);
  assert.equal(journalRead().proof_digest,proofDigest);
- assert.deepEqual(await advanceRotationPhase({...coordinator},proof),{status:"phase_confirmed",phase:2});
- assert.equal(sql(localName,"select cpi_health_private.allocate_generation(2,3) is null","cpi_health_generation_two"),"t");
- assert.deepEqual(await advanceRotationPhase(coordinator,proof),{status:"phase_confirmed",phase:3});
- assert.equal(advance(3),"f");
- assert.deepEqual(await advanceRotationPhase(coordinator,proof),{status:"phase_confirmed",phase:4});
+ // Each remaining side effect commits before the simulated response loss.
+ // Reconciliation here is fixture-only and must not become an automatic retry.
+ for(const [phase,method,container] of [[1,"stageLocal",localName],[2,"enableLocal",localName],[3,"enableExternal",externalName]] as const){
+  let calls=0;
+  const ambiguousPhase={...coordinator,[method]:async(j:Parameters<typeof coordinator.stageLocal>[0])=>{
+   calls++;
+   assert.equal(await coordinator[method](j),true);
+   throw Error("fixture lost phase acknowledgement");
+  }};
+  assert.equal(journalRead().phase,phase);
+  assert.deepEqual(await advanceRotationPhase(ambiguousPhase,proof),{status:"not_confirmed"});
+  assert.equal(journalRead().phase,phase);
+  execFileSync("docker",["restart",container],{timeout:30000});
+  for(let i=0;i<60;i++){try{execFileSync("docker",["exec",container,"pg_isready","-U","postgres"],{stdio:"ignore",timeout:2000});break;}catch{await new Promise(resolve=>setTimeout(resolve,1000));}}
+  execFileSync("docker",["exec",container,"pg_isready","-U","postgres"],{timeout:5000});
+  assert.deepEqual(await advanceRotationPhase({...ambiguousPhase},proof),{status:"not_confirmed"});
+  assert.equal(calls,1);
+  assert.equal(journalRead().phase,phase);
+  assert.equal(journalRead().proof_digest,proofDigest);
+  const e=await coordinator.readExternal(),l=await coordinator.readLocal();
+  assert.equal(e.generation,2);
+  assert.equal(e.enabled,phase===3);
+  assert.equal(e.keyFingerprint,nextFingerprint);
+  assert.equal(e.pendingKeyFingerprint,null);
+  assert.equal(e.attemptPending,false);
+  assert.equal(e.reservedThrough,frozen.committedThrough);
+  assert.equal(e.committedThrough,frozen.committedThrough);
+  assert.equal(e.envelopeDigest,frozen.envelopeDigest);
+  assert.equal(l.generation,2);
+  assert.equal(l.activeKeyFingerprint,nextFingerprint);
+  assert.equal(l.writesEnabled,phase>=2);
+  assert.equal(verifiedRotationJournalDigest(proof,frozen,l,publicKey,nextKeys.publicKey,nextFingerprint),proofDigest);
+  if(phase===1)assert.equal(sql(localName,"select cpi_health_private.allocate_generation(2,3) is null","cpi_health_generation_two"),"t");
+  assert.equal(advance(phase),"t");
+  assert.equal(journalRead().phase,phase+1);
+  assert.equal(advance(phase),"f");
+  console.log("Committed phase "+(phase+1)+" lost acknowledgement: restart and replay fence passed");
+ }
+
  assert.deepEqual(await advanceRotationPhase(coordinator,proof),{status:"phase_confirmed",phase:4});
  assert.equal((await authority.read()).generation,2);
  assert.equal((await authority.read()).committedThrough,3);
