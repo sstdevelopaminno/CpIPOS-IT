@@ -1,4 +1,4 @@
-import {sign,verify,type KeyObject} from "node:crypto";
+import {sign,verify,createHash,type KeyObject} from "node:crypto";
 import {healthKeyFingerprint,healthEnvelopeDigest,validateHealthSigningKey,type Checkpoint} from "./trusted-health-restore-fence";
 import {verifyReachabilityEnvelope} from "./trusted-reachability-envelope";
 type Local={allocated:number;accepted:number;latestEnvelope:unknown};
@@ -46,5 +46,20 @@ export function verifyHealthRotationProof(raw:unknown,cp:Checkpoint,local:Local,
   const candidate=p.transition as Record<string,unknown>;
   if(Object.keys(candidate).sort().join(",")!==Object.keys(t).sort().join(",")||Object.entries(t).some(([k,v])=>candidate[k]!==v))return null;
   return validSignature(p.oldSignature,t,oldPublic)&&validSignature(p.newSignature,t,newPublic)?t:null;
+ }catch{return null;}
+}
+
+/** Verify both signatures against independently obtained frozen state before
+ * deriving a canonical journal digest. Never hash an unverified caller proof.
+ * This candidate supports the currently implemented 1 -> 2 rotation only.
+ */
+export function verifiedRotationJournalDigest(raw:unknown,cp:Checkpoint,local:Local,oldPublic:KeyObject,newPublic:KeyObject,pendingFingerprint:string):string|null{
+ try{
+  const t=verifyHealthRotationProof(raw,cp,local,oldPublic,newPublic,pendingFingerprint);
+  if(!t||t.fromGeneration!==1||t.toGeneration!==2)return null;
+  const p=raw as Proof;
+  // Rebuild property order from verified transition, not incoming JSON order.
+  const canonical={transition:t,oldSignature:p.oldSignature,newSignature:p.newSignature};
+  return createHash("sha256").update("CPI-HEALTH-ROTATION-JOURNAL-V1\n"+JSON.stringify(canonical),"utf8").digest("hex");
  }catch{return null;}
 }
