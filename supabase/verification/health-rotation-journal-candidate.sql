@@ -38,7 +38,7 @@ grant execute on function cpi_checkpoint_private.record_rotation_journal(text,te
 -- 3: local enabled; 4: external enabled. Local phases require independent
 -- read-back by the trusted coordinator; this SQL cannot attest remote state.
 create function cpi_checkpoint_private.advance_rotation_journal(expected_phase integer, expected_proof text, expected_old text, expected_new text, expected_seq bigint, expected_digest text)
-returns boolean language plpgsql security definer set search_path=pg_catalog as $
+returns boolean language plpgsql security definer set search_path=pg_catalog as $rotation$
 begin
  if expected_phase is null or expected_phase not between 0 and 3 then return false; end if;
  perform 1 from cpi_checkpoint_private.state s where s.singleton
@@ -56,14 +56,14 @@ begin
  and j.anchor_digest is not distinct from expected_digest;
  return found;
 end
-$;
+$rotation$;
 alter function cpi_checkpoint_private.advance_rotation_journal(integer,text,text,text,bigint,text) owner to cpi_checkpoint_owner;
 revoke all on function cpi_checkpoint_private.advance_rotation_journal(integer,text,text,text,bigint,text) from public,anon,authenticated,service_role,cpi_checkpoint_publisher,cpi_checkpoint_verifier,cpi_checkpoint_generation_two;
 grant execute on function cpi_checkpoint_private.advance_rotation_journal(integer,text,text,text,bigint,text) to cpi_checkpoint_rotation_admin;
 create function cpi_checkpoint_private.read_rotation_journal()
-returns jsonb language sql stable security definer set search_path=pg_catalog as $
+returns jsonb language sql stable security definer set search_path=pg_catalog as $rotation$
  select to_jsonb(j) - 'singleton' from cpi_checkpoint_private.rotation_journal j where singleton
-$;
+$rotation$;
 alter function cpi_checkpoint_private.read_rotation_journal() owner to cpi_checkpoint_owner;
 revoke all on function cpi_checkpoint_private.read_rotation_journal() from public,anon,authenticated,service_role,cpi_checkpoint_publisher,cpi_checkpoint_verifier,cpi_checkpoint_generation_two;
 grant execute on function cpi_checkpoint_private.read_rotation_journal() to cpi_checkpoint_rotation_admin;
