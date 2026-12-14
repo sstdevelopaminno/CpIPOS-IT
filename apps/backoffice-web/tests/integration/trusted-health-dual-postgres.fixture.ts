@@ -1,11 +1,11 @@
 // Synthetic CI only: two isolated PostgreSQL containers, no production endpoints.
 import {execFileSync} from "node:child_process";
-import {generateKeyPairSync,createHash} from "node:crypto";
+import {generateKeyPairSync} from "node:crypto";
 import assert from "node:assert/strict";
 import {publishDualStoreHealth} from "../../src/lib/trusted-health-dual-store";
 import {createIndependentHealthAuthority} from "../../src/lib/trusted-health-independent-authority";
 import {healthKeyFingerprint,type HistoricalAnchor,type Checkpoint} from "../../src/lib/trusted-health-restore-fence";
-import {createHealthRotationProof,verifyHealthRotationProof} from "../../src/lib/trusted-health-rotation-proof";
+import {createHealthRotationProof,verifyHealthRotationProof,verifiedRotationJournalDigest} from "../../src/lib/trusted-health-rotation-proof";
 import {verifyReachabilityEnvelope,verifyGenerationEnvelope} from "../../src/lib/trusted-reachability-envelope";
 async function main(){
  const localName=process.argv[2],externalName=process.argv[3];
@@ -94,7 +94,9 @@ async function main(){
  }
  const stageArgs=[q(fingerprint),q(nextFingerprint),n(frozen.committedThrough),q(frozen.envelopeDigest)].join(",");
  execFileSync("docker",["exec",externalName,"psql","-X","-U","postgres","-v","ON_ERROR_STOP=1","-f","/fixture/health-rotation-journal-candidate.sql"],{timeout:15000});
- const proofDigest=createHash("sha256").update("CPI-HEALTH-ROTATION-JOURNAL-V1\n"+JSON.stringify(proof)).digest("hex");
+ const proofDigest=verifiedRotationJournalDigest(proof,await authority.read(),await localRead("cpi_health_checkpoint_reader"),publicKey,nextKeys.publicKey,nextFingerprint);
+ assert.ok(proofDigest);
+ assert.equal(verifiedRotationJournalDigest({...proof,newSignature:"A".repeat(86)},await authority.read(),await localRead("cpi_health_checkpoint_reader"),publicKey,nextKeys.publicKey,nextFingerprint),null);
  const journalRead=()=>JSON.parse(sql(externalName,"select "+prefix+"read_rotation_journal()","cpi_checkpoint_rotation_admin"));
  const advance=(phase:number,digest=proofDigest)=>sql(externalName,"select "+prefix+"advance_rotation_journal("+[n(phase),q(digest),stageArgs].join(",")+")","cpi_checkpoint_rotation_admin");
  assert.equal(sql(externalName,"select "+prefix+"record_rotation_journal("+stageArgs+","+q(proofDigest)+")","cpi_checkpoint_rotation_admin"),"t");
