@@ -130,7 +130,42 @@ async function main(){
  assert.equal(journalRead().phase,0);
  assert.equal(advance(0),"f");
  assert.throws(()=>sql(externalName,"select "+prefix+"read_rotation_journal()","cpi_checkpoint_verifier"));
- assert.deepEqual(await advanceRotationPhase(coordinator,proof),{status:"phase_confirmed",phase:1});
+ // Inject a real committed external stage with a lost acknowledgement.
+ // Restart before the next coordinator invocation; no automatic replay is allowed.
+ let stageCalls=0;
+ const ambiguousStage={...coordinator,async stageExternal(j:Parameters<typeof coordinator.stageExternal>[0]){
+  stageCalls++;
+  assert.equal(await coordinator.stageExternal(j),true);
+  throw Error("fixture lost stage acknowledgement");
+ }};
+ assert.deepEqual(await advanceRotationPhase(ambiguousStage,proof),{status:"not_confirmed"});
+ assert.equal(journalRead().phase,0);
+ assert.equal((await coordinator.readExternal()).generation,2);
+ assert.equal((await coordinator.readExternal()).enabled,false);
+ assert.equal((await coordinator.readLocal()).writesEnabled,false);
+ execFileSync("docker",["restart",externalName],{timeout:30000});
+ for(let i=0;i<60;i++){try{execFileSync("docker",["exec",externalName,"pg_isready","-U","postgres"],{stdio:"ignore",timeout:2000});break;}catch{await new Promise(resolve=>setTimeout(resolve,1000));}}
+ execFileSync("docker",["exec",externalName,"pg_isready","-U","postgres"],{timeout:5000});
+ assert.deepEqual(await advanceRotationPhase(ambiguousStage,proof),{status:"not_confirmed"});
+ assert.equal(stageCalls,1);
+ assert.equal(journalRead().phase,0);
+ assert.equal((await coordinator.readExternal()).enabled,false);
+ assert.equal((await coordinator.readLocal()).writesEnabled,false);
+ // Explicit fixture-only reconciliation, not a production recovery API.
+ const staged=await coordinator.readExternal(),stillFrozen=await coordinator.readLocal();
+ assert.equal(staged.generation,2);
+ assert.equal(staged.keyFingerprint,nextFingerprint);
+ assert.equal(staged.pendingKeyFingerprint,null);
+ assert.equal(staged.attemptPending,false);
+ assert.equal(staged.committedThrough,frozen.committedThrough);
+ assert.equal(staged.reservedThrough,frozen.committedThrough);
+ assert.equal(staged.envelopeDigest,frozen.envelopeDigest);
+ assert.equal(stillFrozen.generation,1);
+ assert.equal(stillFrozen.writesEnabled,false);
+ assert.equal(verifiedRotationJournalDigest(proof,frozen,stillFrozen,publicKey,nextKeys.publicKey,nextFingerprint),proofDigest);
+ assert.equal(advance(0),"t");
+ assert.equal(journalRead().phase,1);
+ console.log("Committed stage lost acknowledgement: restart and replay fence passed");
  assert.equal((await authority.read()).enabled,false);
  assert.equal(sql(localName,"select cpi_health_private.allocate_generation(2,3) is null","cpi_health_generation_two"),"t");
  assert.equal(advance(0),"f");
