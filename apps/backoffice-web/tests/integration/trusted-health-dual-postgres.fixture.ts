@@ -101,12 +101,21 @@ async function main(){
  const journalRead=()=>JSON.parse(sql(externalName,"select coalesce("+prefix+"read_rotation_journal(),'null'::jsonb)","cpi_checkpoint_rotation_admin"));
  const advance=(phase:number,digest=proofDigest)=>sql(externalName,"select "+prefix+"advance_rotation_journal("+[n(phase),q(digest),stageArgs].join(",")+")","cpi_checkpoint_rotation_admin");
  const enableArgs=[q(nextFingerprint),n(frozen.committedThrough),q(frozen.envelopeDigest)].join(",");
- // Fixture-only owner reads expose the additional fence columns; production
- // requires dedicated restricted read capabilities and authenticated adapters.
+ // Install restricted rotation read capabilities in isolated databases only.
+ for(const [name,file] of [[externalName,"health-rotation-restricted-external-candidate"],[localName,"health-rotation-restricted-local-candidate"]]){
+  execFileSync("docker",["exec",name,"psql","-X","-U","postgres","-v","ON_ERROR_STOP=1","-f","/fixture/"+file+".sql"],{timeout:15000});
+ }
+ assert.equal(journalRead(),null);
+ for(const role of ["cpi_checkpoint_publisher","cpi_checkpoint_verifier","cpi_checkpoint_generation_two"] as const)
+  assert.throws(()=>sql(externalName,"select "+prefix+"read_rotation_state()",role));
+ for(const role of ["cpi_health_worker","cpi_health_checkpoint_reader","cpi_health_generation_one","cpi_health_generation_two"] as const)
+  assert.throws(()=>sql(localName,"select cpi_health_private.read_rotation_state()",role));
+ assert.throws(()=>sql(externalName,"select * from "+prefix+"state","cpi_checkpoint_rotation_admin"));
+ assert.throws(()=>sql(localName,"select * from cpi_health_private.replay_state","cpi_health_rotation_admin"));
  const coordinator:Parameters<typeof advanceRotationPhase>[0]={
   enabled:true,oldPublicKey:publicKey,newPublicKey:nextKeys.publicKey,
-  async readExternal(){return JSON.parse(sql(externalName,"select jsonb_build_object('enabled',enabled,'generation',generation,'keyFingerprint',key_fingerprint,'reservedThrough',reserved,'committedThrough',committed,'envelopeDigest',digest,'pendingKeyFingerprint',pending_key_fingerprint,'attemptPending',attempt is not null) from "+prefix+"state"));},
-  async readLocal(){return JSON.parse(sql(localName,"select cpi_health_private.read_committed() || jsonb_build_object('generation',generation,'writesEnabled',writes_enabled,'activeKeyFingerprint',active_key_fingerprint) from cpi_health_private.replay_state"));},
+  async readExternal(){return JSON.parse(sql(externalName,"select "+prefix+"read_rotation_state()","cpi_checkpoint_rotation_admin"));},
+  async readLocal(){return JSON.parse(sql(localName,"select cpi_health_private.read_rotation_state()","cpi_health_rotation_admin"));},
   async readJournal(){return journalRead();},
   async recordJournal(j){return sql(externalName,"select "+prefix+"record_rotation_journal("+[q(j.old_key),q(j.new_key),n(j.anchor_sequence),q(j.anchor_digest),q(j.proof_digest)].join(",")+")","cpi_checkpoint_rotation_admin")==="t";},
   async stageExternal(){return sql(externalName,"select "+prefix+"stage_generation_two("+stageArgs+")","cpi_checkpoint_rotation_admin")==="t";},
