@@ -1,3 +1,4 @@
+import { loadDailySalesEmailCurrency } from "@/lib/services/it-admin/daily-sales-email-currency";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
 import { assertItSupportAction, guardItAdminError, requireItAdmin } from "@/lib/it-admin-guard";
@@ -111,11 +112,12 @@ async function loadPreviewCandidate(
   return ((result.data ?? []) as CandidateRow[])[0] ?? null;
 }
 
-function buildCandidateMessage(candidate: CandidateRow) {
+async function buildCandidateMessage(db: Awaited<ReturnType<typeof requireItAdmin>>["supabase"], candidate: CandidateRow) {
   return buildDailySalesSummaryEmail({
     storeName: candidate.store_name,
     ownerName: candidate.owner_name,
     businessDate: candidate.business_date,
+    currency: await loadDailySalesEmailCurrency(db, candidate.tenant_id, candidate.business_date, amount(candidate.completed_count)),
     grossTotal: amount(candidate.gross_total),
     completedCount: amount(candidate.completed_count),
     netTotal: amount(candidate.net_total),
@@ -301,7 +303,7 @@ export async function POST(request: Request) {
         );
       }
 
-      const message = buildCandidateMessage(candidate);
+      const message = await buildCandidateMessage(context.supabase, candidate);
       const preview = await prepareCustomerEmailPreview({
         db: context.supabase,
         eventType: "daily_sales_summary",
@@ -456,7 +458,7 @@ export async function POST(request: Request) {
       const recipientProblem = recipient ? customerEmailProblem(recipient) : "ยังไม่มีอีเมล Owner";
       if (recipientProblem) return fail("daily_sales_email_owner_invalid", recipientProblem, 422);
 
-      const message = buildCandidateMessage(candidate);
+      const message = await buildCandidateMessage(context.supabase, candidate);
 
       const retry = await deliverCustomerEmail({
         db: context.supabase,

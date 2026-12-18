@@ -516,6 +516,7 @@ export function buildDailySalesSummaryEmail(input: {
   storeName: string;
   ownerName?: string | null;
   businessDate: string;
+  currency?: string | null;
   grossTotal: number;
   completedCount: number;
   netTotal: number;
@@ -529,20 +530,26 @@ export function buildDailySalesSummaryEmail(input: {
   const subject = `สรุปยอดขายประจำวันที่ ${dateLabel} | ${text(input.storeName, 100)} | CpIPOS`;
   const topProducts = (input.topProducts ?? []).slice(0, 3);
 
+  const amountLabel = (amount: number) => input.currency === null ? "—"
+    : input.currency === undefined ? money(amount, "THB")
+    : new Intl.NumberFormat("th-TH", { style: "currency", currency: input.currency, currencyDisplay: "code" }).format(amount);
+  const currencyNotice = "ไม่แสดงยอดเงินเมื่อยืนยันสกุลเงินเดียวกันไม่ได้";
+
   const lines = [
     `เรียน ${owner}`,
     "",
     `สรุปยอดขายร้าน ${text(input.storeName, 180)} ประจำวันที่ ${dateLabel}`,
-    `ยอดก่อนส่วนลด: ${money(input.grossTotal, "THB")}`,
+    `ยอดก่อนส่วนลด: ${amountLabel(input.grossTotal)}`,
     `จำนวนบิลขายสำเร็จ: ${input.completedCount.toLocaleString("th-TH")} บิล`,
-    `ยอดขายสุทธิ: ${money(input.netTotal, "THB")}`,
+    `ยอดขายสุทธิ: ${amountLabel(input.netTotal)}`,
     `บิลยกเลิก: ${input.cancelledCount.toLocaleString("th-TH")} บิล`,
-    `ชำระเงินสด: ${money(input.cashTotal, "THB")}`,
-    `ชำระเงินโอน: ${money(input.bankTransferTotal, "THB")}`,
+    `ชำระเงินสด: ${amountLabel(input.cashTotal)}`,
+    `ชำระเงินโอน: ${amountLabel(input.bankTransferTotal)}`,
     "",
+    ...(input.currency === null ? [currencyNotice + ": —", ""] : []),
     "สินค้าขายดี 3 อันดับ",
     ...topProducts.map((product) =>
-      `อันดับ ${product.rank}: ${text(product.name, 160)} · ${Number(product.quantity || 0).toLocaleString("th-TH")} ชิ้น · ${money(Number(product.sales_amount || 0), "THB")}`
+      `อันดับ ${product.rank}: ${text(product.name, 160)} · ${Number(product.quantity || 0).toLocaleString("th-TH")} ชิ้น · ${amountLabel(Number(product.sales_amount || 0))}`
     ),
     "",
     "ข้อมูลนี้สรุปตามวันปฏิทินประเทศไทย (Asia/Bangkok) ตั้งแต่ 00:00 ถึงก่อน 00:00 ของวันถัดไป"
@@ -562,7 +569,7 @@ export function buildDailySalesSummaryEmail(input: {
         `<td style="padding:11px 8px;border-top:${index ? "1px solid #edf2f7" : "0"};font-size:12px;font-weight:900;color:#176fe8;width:48px">#${product.rank}</td>`,
         `<td style="padding:11px 8px;border-top:${index ? "1px solid #edf2f7" : "0"};font-size:12px;font-weight:800;color:#102a50">${escapeHtml(product.name)}</td>`,
         `<td align="right" style="padding:11px 8px;border-top:${index ? "1px solid #edf2f7" : "0"};font-size:12px;color:#52657f;white-space:nowrap">${Number(product.quantity || 0).toLocaleString("th-TH")} ชิ้น</td>`,
-        `<td align="right" style="padding:11px 8px;border-top:${index ? "1px solid #edf2f7" : "0"};font-size:12px;font-weight:800;color:#102a50;white-space:nowrap">${escapeHtml(money(Number(product.sales_amount || 0), "THB"))}</td>`,
+        `<td align="right" style="padding:11px 8px;border-top:${index ? "1px solid #edf2f7" : "0"};font-size:12px;font-weight:800;color:#102a50;white-space:nowrap">${escapeHtml(amountLabel(Number(product.sales_amount || 0)))}</td>`,
         '</tr>'
       ].join("")).join("")
     : '<tr><td colspan="4" style="padding:16px;text-align:center;font-size:12px;color:#94a3b8">ไม่มีข้อมูลสินค้า</td></tr>';
@@ -570,15 +577,16 @@ export function buildDailySalesSummaryEmail(input: {
   const html = [
     `<p style="margin:0 0 16px;font-size:14px;line-height:1.7;color:#52657f">เรียน <strong style="color:#142946">${escapeHtml(owner)}</strong></p>`,
     `<div style="margin-bottom:18px;padding:13px 15px;border-radius:12px;background:#edf5ff;color:#164f9c;font-size:13px;font-weight:800;text-align:center">สรุปยอดขายประจำวันที่ ${escapeHtml(dateLabel)} · รวมทุกสาขา</div>`,
+    ...(input.currency === null ? [`<p>${escapeHtml(currencyNotice)}</p>`] : []),
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse"><tr>',
-    metric("ยอดก่อนส่วนลด", money(input.grossTotal, "THB"), "#176fe8"),
+    metric("ยอดก่อนส่วนลด", amountLabel(input.grossTotal), "#176fe8"),
     metric("จำนวนบิลขายสำเร็จ", `${input.completedCount.toLocaleString("th-TH")} บิล`),
     '</tr><tr>',
-    metric("ยอดขายสุทธิ", money(input.netTotal, "THB"), "#15803d"),
+    metric("ยอดขายสุทธิ", amountLabel(input.netTotal), "#15803d"),
     metric("บิลยกเลิก", `${input.cancelledCount.toLocaleString("th-TH")} บิล`, input.cancelledCount > 0 ? "#b45309" : "#102a50"),
     '</tr><tr>',
-    metric("ชำระเงินสด", money(input.cashTotal, "THB")),
-    metric("ชำระเงินโอน", money(input.bankTransferTotal, "THB")),
+    metric("ชำระเงินสด", amountLabel(input.cashTotal)),
+    metric("ชำระเงินโอน", amountLabel(input.bankTransferTotal)),
     '</tr></table>',
     '<div style="margin-top:12px;border:1px solid #dbe5f3;border-radius:12px;overflow:hidden;background:#ffffff">',
     '<div style="padding:14px 16px;background:#f8fbff;border-bottom:1px solid #e5edf7;font-size:13px;font-weight:900;color:#102a50">สินค้าขายดี 3 อันดับ</div>',
