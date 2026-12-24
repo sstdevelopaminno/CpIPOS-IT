@@ -87,6 +87,8 @@ type History = {
     access_locked: boolean;
   } | null;
   packages: PackagePrice[];
+  custom_payment_terms_version?: number | null;
+  custom_payment_prices?: {package_id:string;monthly_price:number;yearly_price:number} | null;
   current_due: {
     kind:string;status:string;payable_now:boolean;days_until_due:number|null;due_at:string|null;
     next_period_start:string|null;next_period_end:string|null;amount_due:number;amount_paid:number;outstanding:number;
@@ -280,7 +282,11 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
       json.data.packages.find((pkg) => pkg.code !== "custom" && (pkg.monthly_price ?? 0) > 0)?.id ||
       json.data.packages[0]?.id || "";
     setFirstPackageId(preferredPackageId);
-    setFirstBillingInterval(json.data.contract?.billing_interval === "yearly" ? "yearly" : "monthly");
+    const preferredPrices = json.data.custom_payment_prices;
+    const hasPreferredCustomPrices = preferredPrices?.package_id === preferredPackageId;
+    const monthlyOnly = hasPreferredCustomPrices && preferredPrices.monthly_price > 0 && preferredPrices.yearly_price <= 0;
+    const yearlyOnly = hasPreferredCustomPrices && preferredPrices.monthly_price <= 0 && preferredPrices.yearly_price > 0;
+    setFirstBillingInterval(!monthlyOnly && (yearlyOnly || json.data.contract?.billing_interval === "yearly") ? "yearly" : "monthly");
     return json.data;
   }, [tenantId]);
 
@@ -316,9 +322,12 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
     () => history?.packages.find((pkg) => pkg.id === firstPackageId) ?? null,
     [history?.packages, firstPackageId]
   );
-  const firstExpectedAmount = firstPackage
-    ? Number(firstBillingInterval === "yearly" ? firstPackage.yearly_price ?? 0 : firstPackage.monthly_price ?? 0)
-    : 0;
+  const firstIsCustom = firstPackage?.code === "custom" || firstPackage?.quota_mode === "custom";
+  const firstCustomPrices = firstIsCustom && history?.custom_payment_prices?.package_id === firstPackage?.id
+    ? history?.custom_payment_prices : null;
+  const firstMonthlyPrice = firstIsCustom ? firstCustomPrices?.monthly_price ?? 0 : firstPackage?.monthly_price ?? 0;
+  const firstYearlyPrice = firstIsCustom ? firstCustomPrices?.yearly_price ?? 0 : firstPackage?.yearly_price ?? 0;
+  const firstExpectedAmount = Number(firstBillingInterval === "yearly" ? firstYearlyPrice : firstMonthlyPrice);
   const isInternalDemo = history?.contract?.lifecycle_status === "sales_demo";
   const canCreatePaymentRequest = Boolean(history) && !isInternalDemo && openRequests.length === 0 &&
     Boolean(firstPackageId) && Number.isFinite(firstExpectedAmount) && firstExpectedAmount > 0;
@@ -562,6 +571,7 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
           action: "prepare_paid_package",
           package_id: firstPackage.id,
           billing_cycle: firstBillingInterval,
+          ...(firstIsCustom ? {expected_custom_terms_version: history.custom_payment_terms_version} : {}),
           admin_reason: firstPaymentNote.trim()
         })
       });
@@ -899,7 +909,15 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="grid gap-1 text-sm font-bold text-slate-700">
                 แพ็กเกจ
-                <select value={firstPackageId} onChange={(event) => setFirstPackageId(event.target.value)}
+                <select value={firstPackageId} onChange={(event) => {
+                  const packageId = event.target.value;
+                  setFirstPackageId(packageId);
+                  const prices = history.custom_payment_prices;
+                  if (prices?.package_id === packageId) {
+                    if (prices.monthly_price > 0 && prices.yearly_price <= 0) setFirstBillingInterval("monthly");
+                    if (prices.yearly_price > 0 && prices.monthly_price <= 0) setFirstBillingInterval("yearly");
+                  }
+                }}
                   className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-normal">
                   {history.packages.map((pkg) => <option key={pkg.id} value={pkg.id}>{pkg.name} · {pkg.code}</option>)}
                 </select>
@@ -909,13 +927,20 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
                 <select value={firstBillingInterval}
                   onChange={(event) => setFirstBillingInterval(event.target.value === "yearly" ? "yearly" : "monthly")}
                   className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-normal">
-                  <option value="monthly">รายเดือน</option>
-                  <option value="yearly" disabled={!firstPackage?.yearly_price || firstPackage.yearly_price <= 0}>
-                    รายปี{!firstPackage?.yearly_price || firstPackage.yearly_price <= 0 ? " · ยังไม่กำหนดราคา" : ""}
+                  <option value="monthly" disabled={firstIsCustom && firstMonthlyPrice <= 0}>รายเดือน</option>
+                  <option value="yearly" disabled={firstYearlyPrice <= 0}>
+                    รายปี{firstYearlyPrice <= 0 ? " · ยังไม่กำหนดราคา" : ""}
                   </option>
                 </select>
               </label>
             </div>
+            {firstIsCustom && history.contract?.package_id === firstPackage?.id && history.current_due?.due_at ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+                <strong>กำหนดชำระตามสัญญาปัจจุบัน:</strong> {formatDate(history.current_due.due_at)}
+                <p className="mt-1">รอบถัดไป {formatDate(history.current_due.next_period_start)} – {formatDate(history.current_due.next_period_end)} · สร้างรายการล่วงหน้าได้ โดยยังไม่ถือว่าชำระเงิน</p>
+              </div>
+            ) : null}
+            {firstIsCustom && !firstCustomPrices ? <p className="text-sm text-amber-700">กรุณาบันทึกและอนุมัติรายละเอียด CUSTOM ของร้านก่อนสร้างรายการชำระ</p> : null}
             <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
               <div><p className="text-xs text-slate-500">แพ็กเกจที่เลือก</p>
                 <strong className="mt-1 block text-lg text-slate-900">{firstPackage?.name || "—"}</strong></div>

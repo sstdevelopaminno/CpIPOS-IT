@@ -1,3 +1,4 @@
+import { matchesCustomTermsVersion } from "./custom-terms-version";
 import "server-only";
 
 import crypto from "node:crypto";
@@ -7,6 +8,7 @@ import { POS_SALES_MODE_KEYS, normalizePosSalesModes, toPosSalesModeViews, type 
 import { getSalesModeSelectionError, normalizeRequestedPosSalesModes } from "@/lib/pos-sales-mode-entitlements";
 import { ensureCustomSalesModePrerequisites } from "@/lib/services/it-admin/custom-sales-mode-provisioning";
 import { ItAdminGuardError, type ItAdminContext } from "@/lib/it-admin-guard";
+import { discountedAmount } from "@/lib/services/it-admin/custom-payment-pricing";
 import { getItQaMode } from "@/lib/server/internal-it-test-store";
 
 const ACTIVE_CONTRACT_STATUSES = ["trial", "active", "suspended"] as const;
@@ -179,6 +181,7 @@ export type TenantControlInput = {
   custom_monthly_price?: number;
   custom_yearly_price?: number | null;
   custom_proposed_billing_interval?: string;
+  expected_custom_terms_version?: number | null;
   custom_monthly_discount_percent?: number;
   custom_yearly_discount_percent?: number;
   custom_max_branches?: number;
@@ -310,13 +313,6 @@ function validateContractWindow(startIso: string, endIso: string) {
   }
 }
 
-function discountedAmount(base: unknown, discount: unknown): number {
-  const amount = Number(base ?? 0);
-  const percent = Number(discount ?? 0);
-  if (!Number.isFinite(amount) || amount < 0) return 0;
-  const normalizedDiscount = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
-  return Number((amount * (1 - normalizedDiscount / 100)).toFixed(2));
-}
 
 function packageAmount(pkg: PackageRow, billingCycle: "monthly" | "yearly"): number {
   return billingCycle === "yearly"
@@ -986,6 +982,9 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       .eq("tenant_id",tenantId).maybeSingle<CustomTermsRow>();
     if (currentResult.error) throw new Error(`custom_terms_query_failed:${currentResult.error.message}`);
     const current = currentResult.data;
+    if (!matchesCustomTermsVersion(input.expected_custom_terms_version, current?.version ?? null)) {
+      throw new ItAdminGuardError("custom_draft_changed", "ข้อมูล CUSTOM มีการแก้ไขจากหน้าต่างอื่น กรุณาตรวจสอบฉบับล่าสุดก่อนบันทึก", 409);
+    }
 
     const readNumber = (value: unknown, fallback: number, min: number, max: number, label: string) => {
       const parsed = Number(value ?? fallback);
@@ -1076,10 +1075,17 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       approved_at: null,
       updated_at: now
     };
-    const saved = await context.supabase.from("tenant_custom_package_terms")
-      .upsert(payload,{onConflict:"tenant_id"})
+    // CAS prevents a concurrent approval or edit being overwritten by a stale form.
+    const termsTable = context.supabase.from("tenant_custom_package_terms");
+    const write = current
+      ? termsTable.update(payload).eq("tenant_id", tenantId).eq("version", current.version)
+      : termsTable.insert(payload);
+    const saved = await write
       .select("tenant_id,package_id,status,proposed_billing_interval,monthly_price,yearly_price,monthly_discount_percent,yearly_discount_percent,max_branches,max_devices,max_users,retention_months,max_products,monthly_bill_limit,storage_limit_gb,feature_overrides,notes,version,approved_by,approved_at,created_at,updated_at")
-      .single<CustomTermsRow>();
+      .maybeSingle<CustomTermsRow>();
+    if (saved.error?.code === "23505" || (!saved.error && !saved.data)) {
+      throw new ItAdminGuardError("custom_draft_changed", "ข้อมูล CUSTOM มีการแก้ไขพร้อมกัน กรุณาตรวจสอบฉบับล่าสุดก่อนบันทึก", 409);
+    }
     if (saved.error) throw new Error(`custom_terms_save_failed:${saved.error.message}`);
 
     await audit(context,tenantId,"custom_package_terms_draft_saved","tenant_custom_package_terms",tenantId,
@@ -1115,6 +1121,9 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
     if(!terms.data)throw new ItAdminGuardError("custom_capacity_terms_missing",
       "ต้องบันทึกร่างจำนวนสาขา เครื่องขาย และผู้ใช้งานก่อน",409);
     const limits=terms.data;
+    if (!matchesCustomTermsVersion(input.expected_custom_terms_version, limits.version)) {
+      throw new ItAdminGuardError("custom_draft_changed", "โควตา CUSTOM เปลี่ยนแปลง กรุณาตรวจสอบข้อมูลล่าสุด", 409);
+    }
     if(![limits.max_branches,limits.max_devices,limits.max_users].every(
       v=>Number.isSafeInteger(v)&&v>=1&&v<=2_000_000_000))
       throw new ItAdminGuardError("custom_capacity_terms_invalid","โควตา CUSTOM ต้องเป็นจำนวนเต็มบวก",422);
@@ -1175,6 +1184,9 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
     if (!draft.data || draft.data.status !== "draft") {
       throw new ItAdminGuardError("custom_draft_required", "กรุณาบันทึกร่าง CUSTOM ก่อนอนุมัติข้อเสนอ", 409);
     }
+    if (!matchesCustomTermsVersion(input.expected_custom_terms_version, draft.data.version)) {
+      throw new ItAdminGuardError("custom_draft_changed", "ร่าง CUSTOM เปลี่ยนแปลง กรุณาตรวจสอบข้อมูลล่าสุดก่อนอนุมัติ", 409);
+    }
     const cycle = draft.data.proposed_billing_interval ??
       (customTermsAmount(draft.data, "monthly") > 0 ? "monthly" : "yearly");
     const amount = customTermsAmount(draft.data, cycle);
@@ -1221,6 +1233,9 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
     if (termsResult.error) throw new Error(`custom_terms_query_failed:${termsResult.error.message}`);
     if (!termsResult.data) throw new ItAdminGuardError("custom_terms_required","กรุณากำหนดรายละเอียด CUSTOM ก่อนอนุมัติ",422);
     const terms = termsResult.data;
+    if (!matchesCustomTermsVersion(input.expected_custom_terms_version, terms.version)) {
+      throw new ItAdminGuardError("custom_draft_changed", "ข้อเสนอ CUSTOM เปลี่ยนแปลง กรุณาตรวจสอบฉบับล่าสุดก่อนส่งยอด", 409);
+    }
     if (terms.proposed_billing_interval && terms.proposed_billing_interval !== billingCycle) {
       throw new ItAdminGuardError("custom_proposal_cycle_mismatch", "รอบบิลที่อนุมัติไม่ตรงกับข้อเสนอ CUSTOM ที่บันทึกไว้ กรุณาตรวจสอบรอบบิล", 409);
     }
@@ -1393,6 +1408,9 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       }
       if (customTerms.data.proposed_billing_interval && customTerms.data.proposed_billing_interval !== billingCycle) {
         throw new ItAdminGuardError("custom_proposal_cycle_mismatch", "รอบบิลไม่ตรงกับข้อเสนอ CUSTOM ที่อนุมัติไว้", 409);
+      }
+      if (!matchesCustomTermsVersion(input.expected_custom_terms_version, customTerms.data.version)) {
+        throw new ItAdminGuardError("custom_draft_changed", "ข้อเสนอ CUSTOM เปลี่ยนแปลง กรุณาโหลดราคาใหม่ก่อนสร้างรายการชำระ", 409);
       }
       customTermsForPayment = customTerms.data;
       expectedAmount = customTermsAmount(customTerms.data,billingCycle);

@@ -1,3 +1,4 @@
+import { getCustomPaymentPrices, type CustomPaymentTerms } from "@/lib/services/it-admin/custom-payment-pricing";
 import { guardItAdminError, ItAdminGuardError, requireItAdmin } from "@/lib/it-admin-guard";
 import { ok } from "@/lib/http";
 
@@ -59,7 +60,7 @@ export async function GET(_request: Request, { params }: Params) {
     }
 
     const { supabase } = await requireItAdmin();
-    const [store, contract, lifecycle, packages, cycles, requests, approvals, receipts, receiptAnnotations, currentDueResult] = await Promise.all([
+    const [store, contract, lifecycle, packages, cycles, requests, approvals, receipts, receiptAnnotations, currentDueResult, customTerms] = await Promise.all([
       supabase.from("tenants")
         .select("id,code,name,display_name,owner_name,primary_owner_user_id")
         .eq("id", tenantId).maybeSingle<Store>(),
@@ -87,12 +88,15 @@ export async function GET(_request: Request, { params }: Params) {
       supabase.from("tenant_subscription_receipt_annotations")
         .select("receipt_id,correction_note,voided_at,metadata")
         .eq("tenant_id",tenantId).returns<ReceiptAnnotation[]>(),
-      supabase.rpc("subscription_billing_due_state",{p_tenant_id:tenantId})
+      supabase.rpc("subscription_billing_due_state",{p_tenant_id:tenantId}),
+      supabase.from("tenant_custom_package_terms")
+        .select("package_id,status,proposed_billing_interval,monthly_price,yearly_price,monthly_discount_percent,yearly_discount_percent,version")
+        .eq("tenant_id", tenantId).maybeSingle<CustomPaymentTerms & {version:number}>()
     ]);
 
     if (store.error) throw new Error("history_store_read_failed");
     if (!store.data) throw new ItAdminGuardError("store_not_found", "Store not found.", 404);
-    if (contract.error || lifecycle.error || packages.error || cycles.error || requests.error || approvals.error || receipts.error || receiptAnnotations.error || currentDueResult.error) {
+    if (contract.error || lifecycle.error || packages.error || cycles.error || requests.error || approvals.error || receipts.error || receiptAnnotations.error || currentDueResult.error || customTerms.error) {
       throw new Error("subscription_payment_history_read_failed");
     }
 
@@ -191,6 +195,8 @@ export async function GET(_request: Request, { params }: Params) {
         yearly_price: row.yearly_price == null ? null : numeric(row.yearly_price),
         quota_mode: row.quota_mode ?? "standard"
       })),
+      custom_payment_prices: getCustomPaymentPrices(customTerms.data),
+      custom_payment_terms_version: customTerms.data?.version ?? null,
       current_due: currentDueResult.data ?? null,
       cycles: (cycles.data ?? []).map((row) => ({
         ...row,
