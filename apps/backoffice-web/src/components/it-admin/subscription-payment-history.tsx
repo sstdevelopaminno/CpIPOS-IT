@@ -87,6 +87,7 @@ type History = {
     access_locked: boolean;
   } | null;
   packages: PackagePrice[];
+  custom_payment_terms_version?: number | null;
   custom_payment_prices?: {package_id:string;monthly_price:number;yearly_price:number} | null;
   current_due: {
     kind:string;status:string;payable_now:boolean;days_until_due:number|null;due_at:string|null;
@@ -570,6 +571,7 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
           action: "prepare_paid_package",
           package_id: firstPackage.id,
           billing_cycle: firstBillingInterval,
+          ...(firstIsCustom ? {expected_custom_terms_version: history.custom_payment_terms_version} : {}),
           admin_reason: firstPaymentNote.trim()
         })
       });
@@ -932,6 +934,12 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
                 </select>
               </label>
             </div>
+            {firstIsCustom && history.contract?.package_id === firstPackage?.id && history.current_due?.due_at ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+                <strong>กำหนดชำระตามสัญญาปัจจุบัน:</strong> {formatDate(history.current_due.due_at)}
+                <p className="mt-1">รอบถัดไป {formatDate(history.current_due.next_period_start)} – {formatDate(history.current_due.next_period_end)} · สร้างรายการล่วงหน้าได้ โดยยังไม่ถือว่าชำระเงิน</p>
+              </div>
+            ) : null}
             {firstIsCustom && !firstCustomPrices ? <p className="text-sm text-amber-700">กรุณาบันทึกและอนุมัติรายละเอียด CUSTOM ของร้านก่อนสร้างรายการชำระ</p> : null}
             <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
               <div><p className="text-xs text-slate-500">แพ็กเกจที่เลือก</p>

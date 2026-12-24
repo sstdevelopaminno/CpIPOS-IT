@@ -90,8 +90,8 @@ export async function GET(_request: Request, { params }: Params) {
         .eq("tenant_id",tenantId).returns<ReceiptAnnotation[]>(),
       supabase.rpc("subscription_billing_due_state",{p_tenant_id:tenantId}),
       supabase.from("tenant_custom_package_terms")
-        .select("package_id,status,proposed_billing_interval,monthly_price,yearly_price,monthly_discount_percent,yearly_discount_percent")
-        .eq("tenant_id", tenantId).maybeSingle<CustomPaymentTerms>()
+        .select("package_id,status,proposed_billing_interval,monthly_price,yearly_price,monthly_discount_percent,yearly_discount_percent,version")
+        .eq("tenant_id", tenantId).maybeSingle<CustomPaymentTerms & {version:number}>()
     ]);
 
     if (store.error) throw new Error("history_store_read_failed");
@@ -196,6 +196,7 @@ export async function GET(_request: Request, { params }: Params) {
         quota_mode: row.quota_mode ?? "standard"
       })),
       custom_payment_prices: getCustomPaymentPrices(customTerms.data),
+      custom_payment_terms_version: customTerms.data?.version ?? null,
       current_due: currentDueResult.data ?? null,
       cycles: (cycles.data ?? []).map((row) => ({
         ...row,

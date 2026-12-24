@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useItAccess } from "@/components/layout/app-shell";
 import { POS_SALES_MODE_KEYS, type PosSalesModeKey, type PosSalesModeView } from "@/lib/pos-sales-modes";
 import { useTenantActionConfirm } from "./tenant-action-confirm";
@@ -343,12 +343,26 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
     feature_overrides: {} as Record<string, boolean>
   });
   const [customBillingCycle, setCustomBillingCycle] = useState<BillingCycle>("monthly");
+  const [customDraftDirty, setCustomDraftDirty] = useState(false);
+  const [customDraftVersion, setCustomDraftVersion] = useState<number | null>(null);
+  const customDirtyRef = useRef(false);
+  const customFormTenantRef = useRef<string | null>(null);
+  const requestSequence = useRef(0);
+  const mutationPendingRef = useRef(false);
+  const markCustomDirty = useCallback((dirty: boolean) => {
+    customDirtyRef.current = dirty;
+    setCustomDraftDirty(dirty);
+  }, []);
+  const editCustomDraft = (update: (previous: typeof customDraft) => typeof customDraft) => {
+    markCustomDirty(true);
+    setCustomDraft(update);
+  };
   const [notice, setNotice] = useState({ customer_title: "ระบบถูกระงับชั่วคราว", customer_message: "", admin_reason: "" });
   const [salesModeDrafts, setSalesModeDrafts] = useState<Record<PosSalesModeKey, boolean>>(DEFAULT_SALES_MODE_DRAFTS);
   const [salesModeReason, setSalesModeReason] = useState("");
   const [deleteReason, setDeleteReason] = useState("");
 
-  const applyData = useCallback((next: ControlData) => {
+  const applyData = useCallback((next: ControlData, resetCustom = false) => {
     setData(next);
     setProfile({
       display_name: next.tenant.display_name ?? next.tenant.name ?? "",
@@ -382,6 +396,10 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
     setChangeAutoRenew(Boolean(next.contract?.auto_renew));
 
     const custom = next.custom_package.terms;
+    if (resetCustom || !customDirtyRef.current || customFormTenantRef.current !== next.tenant.id) {
+    markCustomDirty(false);
+    customFormTenantRef.current = next.tenant.id;
+    setCustomDraftVersion(custom?.version ?? null);
     setCustomDraft({
       monthly_price: String(custom?.monthly_price ?? 0),
       yearly_price: String(custom?.yearly_price ?? 0),
@@ -406,6 +424,11 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
         : Number(custom?.monthly_price ?? 0) <= 0 && Number(custom?.yearly_price ?? 0) > 0
           ? "yearly" : "monthly";
     setCustomBillingCycle(preferredCycle);
+    if (next.current_package?.code === "custom") {
+      setBillingCycle(preferredCycle);
+      setChangeEndDate(addBillingDate(changeStart, preferredCycle));
+    }
+    }
 
     setNotice({
       customer_title: next.pos_notice?.title ?? "ระบบถูกระงับชั่วคราว",
@@ -419,15 +442,19 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
       branch_address: addressText(branch.address),
       branch_active: branch.is_active
     }])));
-  }, []);
+  }, [markCustomDirty]);
 
   const load = useCallback(async (silent = false) => {
+    if (mutationPendingRef.current) return;
+    const sequence = ++requestSequence.current;
     if (!silent) setLoading(true);
     setError(null);
     try {
       const response = await fetch(`/api/it-admin/v1/tenants/${tenantId}/control`, { cache: "no-store", credentials: "include" });
-      applyData(await parse<ControlData>(response));
+      const next = await parse<ControlData>(response);
+      if (sequence === requestSequence.current) applyData(next);
     } catch (loadError) {
+      if (sequence !== requestSequence.current) return;
       const message = loadError instanceof Error ? loadError.message : "โหลดข้อมูลร้านไม่สำเร็จ";
       if (/Tenant was not found\./i.test(message) && fallbackStoreCode) {
         const verified = await verifyTenantDeletionReceipt(tenantId, fallbackStoreCode);
@@ -440,7 +467,7 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
         ? "ไม่พบร้านนี้ในฐานข้อมูลแล้ว กรุณารีเฟรชรายการร้านค้า หากเพิ่งลบสำเร็จ ระบบจะตรวจสอบจาก Audit ก่อนยืนยันผล"
         : message);
     } finally {
-      if (!silent) setLoading(false);
+      if (sequence === requestSequence.current) setLoading(false);
     }
   }, [applyData, tenantId, fallbackStoreCode, onDeleted]);
 
@@ -465,6 +492,9 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
       const confirmed = await confirmAction(String(payload.action ?? ""), storeLabel);
       if (!confirmed) return null;
     }
+    if (mutationPendingRef.current) return null;
+    mutationPendingRef.current = true;
+    ++requestSequence.current;
     setBusy(true);
     setError(null);
     setSuccess(null);
@@ -483,7 +513,7 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
         onDeleted();
         return next;
       }
-      applyData(next as ControlData);
+      applyData(next as ControlData, payload.action === "update_custom_package_terms");
       setSuccess(message);
       onChanged();
       return next;
@@ -498,6 +528,7 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
       setError(mutationError instanceof Error ? mutationError.message : "บันทึกข้อมูลไม่สำเร็จ");
       return null;
     } finally {
+      mutationPendingRef.current = false;
       setBusy(false);
     }
   }, [applyData, confirmAction, data, fallbackName, onChanged, onDeleted, tenantId]);
@@ -536,7 +567,7 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
   // Preparing a quote does not change the active subscription.
   const customCanDraft = Boolean(customPackageDefinition);
   const selectedPackageYearlyAvailable = selectedPackage?.code === "custom"
-    ? Number(customTerms?.effective_yearly_price ?? 0) > 0
+    ? customTerms?.proposed_billing_interval !== "monthly" && Number(customTerms?.effective_yearly_price ?? 0) > 0
     : packageAllowsYearly(selectedPackage);
   const hasOpenBillingRequest = Boolean(latestBillingRequest && ["pending", "under_review"].includes(latestBillingRequest.status));
   const selectedPackageAmount = selectedPackage
@@ -599,6 +630,7 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
   };
   const changePackageCycle = (cycle: BillingCycle) => {
     if (cycle === "yearly" && !selectedPackageYearlyAvailable) return;
+    if (cycle === "monthly" && selectedPackage?.code === "custom" && customTerms?.proposed_billing_interval === "yearly") return;
     setBillingCycle(cycle);
     if (changeAutoEnd && changeStartDate) setChangeEndDate(addBillingDate(changeStartDate, cycle));
   };
@@ -966,25 +998,25 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
                       <small>Sales Retention ของแพ็กเกจมาตรฐานล็อก 6 เดือน · CUSTOM กำหนดแยกร้าน</small>
                     </div>
                     <div className={styles.formGrid}>
-                      <label><span>ราคารายเดือน</span><input type="number" min="0" step="0.01" value={customDraft.monthly_price} onChange={(e)=>setCustomDraft((v)=>({...v,monthly_price:e.target.value}))}/></label>
-                      <label><span>ส่วนลดรายเดือน %</span><input type="number" min="0" max="100" step="0.01" value={customDraft.monthly_discount_percent} onChange={(e)=>setCustomDraft((v)=>({...v,monthly_discount_percent:e.target.value}))}/></label>
-                      <label><span>ราคารายปี</span><input type="number" min="0" step="0.01" value={customDraft.yearly_price} onChange={(e)=>setCustomDraft((v)=>({...v,yearly_price:e.target.value}))}/></label>
-                      <label><span>ส่วนลดรายปี %</span><input type="number" min="0" max="100" step="0.01" value={customDraft.yearly_discount_percent} onChange={(e)=>setCustomDraft((v)=>({...v,yearly_discount_percent:e.target.value}))}/></label>
-                      <label><span>เก็บยอดขาย</span><select value={customDraft.retention_months} onChange={(e)=>setCustomDraft((v)=>({...v,retention_months:e.target.value}))}><option value="6">6 เดือน</option><option value="12">12 เดือน</option><option value="18">18 เดือน</option><option value="24">24 เดือน</option><option value="36">36 เดือน</option></select></label>
-                      <label><span>รอบที่จะเสนอ (บันทึกในร่าง)</span><select value={customBillingCycle} onChange={(e)=>setCustomBillingCycle(e.target.value as BillingCycle)}><option value="monthly">รายเดือน</option><option value="yearly">รายปี</option></select></label>
+                      <label><span>ราคารายเดือน</span><input type="number" min="0" step="0.01" value={customDraft.monthly_price} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,monthly_price:e.target.value}))}/></label>
+                      <label><span>ส่วนลดรายเดือน %</span><input type="number" min="0" max="100" step="0.01" value={customDraft.monthly_discount_percent} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,monthly_discount_percent:e.target.value}))}/></label>
+                      <label><span>ราคารายปี</span><input type="number" min="0" step="0.01" value={customDraft.yearly_price} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,yearly_price:e.target.value}))}/></label>
+                      <label><span>ส่วนลดรายปี %</span><input type="number" min="0" max="100" step="0.01" value={customDraft.yearly_discount_percent} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,yearly_discount_percent:e.target.value}))}/></label>
+                      <label><span>เก็บยอดขาย</span><select value={customDraft.retention_months} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,retention_months:e.target.value}))}><option value="6">6 เดือน</option><option value="12">12 เดือน</option><option value="18">18 เดือน</option><option value="24">24 เดือน</option><option value="36">36 เดือน</option></select></label>
+                      <label><span>รอบที่จะเสนอ (บันทึกในร่าง)</span><select value={customBillingCycle} disabled={busy} onChange={(e)=>{markCustomDirty(true);setCustomBillingCycle(e.target.value as BillingCycle);}}><option value="monthly">รายเดือน</option><option value="yearly">รายปี</option></select></label>
                     </div>
                   </section> : null}
 
                   {customCanDraft ? <section className={styles.controlSection}>
                     <div className={styles.controlSectionHeader}><div><span>QUOTAS</span><h4>โควตาการใช้งาน</h4></div></div>
                     <div className={styles.formGrid}>
-                      <label><span>สาขา</span><input type="number" min="1" value={customDraft.max_branches} onChange={(e)=>setCustomDraft((v)=>({...v,max_branches:e.target.value}))}/></label>
-                      <label><span>เครื่องขาย</span><input type="number" min="1" value={customDraft.max_devices} onChange={(e)=>setCustomDraft((v)=>({...v,max_devices:e.target.value}))}/></label>
-                      <label><span>ผู้ใช้งาน</span><input type="number" min="1" value={customDraft.max_users} onChange={(e)=>setCustomDraft((v)=>({...v,max_users:e.target.value}))}/></label>
-                      <label><span>สินค้า</span><input type="number" min="1" placeholder="ไม่กำหนด" value={customDraft.max_products} onChange={(e)=>setCustomDraft((v)=>({...v,max_products:e.target.value}))}/></label>
-                      <label><span>บิล / เดือน</span><input type="number" min="1" placeholder="ไม่กำหนด" value={customDraft.monthly_bill_limit} onChange={(e)=>setCustomDraft((v)=>({...v,monthly_bill_limit:e.target.value}))}/></label>
-                      <label><span>Storage GB</span><input type="number" min="0.01" step="0.01" placeholder="ไม่กำหนด" value={customDraft.storage_limit_gb} onChange={(e)=>setCustomDraft((v)=>({...v,storage_limit_gb:e.target.value}))}/></label>
-                      <label className={styles.span2}><span>หมายเหตุ</span><textarea rows={2} value={customDraft.notes} onChange={(e)=>setCustomDraft((v)=>({...v,notes:e.target.value}))} placeholder="รายละเอียดที่ตกลงกับลูกค้า"/></label>
+                      <label><span>สาขา</span><input type="number" min="1" value={customDraft.max_branches} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,max_branches:e.target.value}))}/></label>
+                      <label><span>เครื่องขาย</span><input type="number" min="1" value={customDraft.max_devices} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,max_devices:e.target.value}))}/></label>
+                      <label><span>ผู้ใช้งาน</span><input type="number" min="1" value={customDraft.max_users} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,max_users:e.target.value}))}/></label>
+                      <label><span>สินค้า</span><input type="number" min="1" placeholder="ไม่กำหนด" value={customDraft.max_products} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,max_products:e.target.value}))}/></label>
+                      <label><span>บิล / เดือน</span><input type="number" min="1" placeholder="ไม่กำหนด" value={customDraft.monthly_bill_limit} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,monthly_bill_limit:e.target.value}))}/></label>
+                      <label><span>Storage GB</span><input type="number" min="0.01" step="0.01" placeholder="ไม่กำหนด" value={customDraft.storage_limit_gb} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,storage_limit_gb:e.target.value}))}/></label>
+                      <label className={styles.span2}><span>หมายเหตุ</span><textarea rows={2} value={customDraft.notes} disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,notes:e.target.value}))} placeholder="รายละเอียดที่ตกลงกับลูกค้า"/></label>
                     </div>
 
                     <details style={{ marginTop: 12 }}>
@@ -994,7 +1026,7 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
                           const checked = customDraft.feature_overrides[feature.code];
                           return <label className={dashboardStyles.salesModeCard} key={feature.code}>
                             <input type="checkbox" checked={checked === true}
-                              onChange={(e)=>setCustomDraft((v)=>({...v,feature_overrides:{...v.feature_overrides,[feature.code]:e.target.checked}}))}/>
+                              disabled={busy} onChange={(e)=>editCustomDraft((v)=>({...v,feature_overrides:{...v.feature_overrides,[feature.code]:e.target.checked}}))}/>
                             <span className={dashboardStyles.salesModeToggle} aria-hidden="true"/>
                             <span className={dashboardStyles.salesModeCopy}><strong>{feature.name}</strong><small>{feature.code}</small></span>
                             <em>{checked === true ? "เปิด" : "ค่าเดิม"}</em>
@@ -1003,10 +1035,17 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
                       </div>
                     </details>
 
+                    {customDraftDirty ? <div className={styles.securityNote} role="status">
+                      {customDraftVersion !== (customTerms?.version ?? null)
+                        ? "มีข้อมูล CUSTOM ฉบับใหม่จากระบบ กรุณาตรวจสอบก่อนบันทึก เพื่อไม่ให้ทับฉบับล่าสุด"
+                        : "มีการแก้ไขที่ยังไม่บันทึก กรุณาบันทึกร่างก่อนอนุมัติหรือใช้โควตา"}
+                      <button className={styles.secondaryButton} type="button" disabled={busy} onClick={() => { markCustomDirty(false); void load(true); }}>โหลดข้อมูลล่าสุด (ยกเลิกการแก้ไข)</button>
+                    </div> : null}
                     <div className={styles.sectionActions}>
-                      <button className={styles.secondaryButton} type="button" disabled={busy}
+                      <button className={styles.secondaryButton} type="button" disabled={busy || !customDraftDirty || customDraftVersion !== (customTerms?.version ?? null)}
                         onClick={() => void mutate({
                           action:"update_custom_package_terms",
+                          expected_custom_terms_version:customDraftVersion,
                           custom_monthly_price:Number(customDraft.monthly_price || 0),
                           custom_yearly_price:Number(customDraft.yearly_price || 0),
                           custom_proposed_billing_interval:customBillingCycle,
@@ -1023,21 +1062,22 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
                           custom_notes:customDraft.notes
                         },"บันทึกร่าง CUSTOM แล้ว",true)}>บันทึกร่าง</button>
                       {data.current_package?.code === "custom" && customTerms ? (
-                        <button className={styles.primaryButton} type="button" disabled={busy}
-                          onClick={() => void mutate({action:"apply_custom_provisioning_limits"},
+                        <button className={styles.primaryButton} type="button" disabled={busy || customDraftDirty}
+                          onClick={() => void mutate({action:"apply_custom_provisioning_limits",expected_custom_terms_version:customDraftVersion},
                             "ใช้โควตาสาขา เครื่องขาย และผู้ใช้งานจาก IT กับร้านแล้ว (ไม่อนุมัติราคาหรือรับเงิน)",true)}>
                           ใช้โควตาที่บันทึกกับร้านทันที (ไม่อนุมัติราคา)
                         </button>
                       ) : null}
                       {customTerms?.status === "draft" && !customRequestOpen ? <button
-                        className={styles.primaryButton} type="button" disabled={busy}
-                        onClick={() => void mutate({action:"approve_custom_terms_draft"},
+                        className={styles.primaryButton} type="button" disabled={busy || customDraftDirty}
+                        onClick={() => void mutate({action:"approve_custom_terms_draft",expected_custom_terms_version:customDraftVersion},
                           "อนุมัติข้อเสนอ CUSTOM แล้ว · ยังไม่เปลี่ยนแพ็กเกจหรือเรียกเก็บเงิน",true)}>
                         อนุมัติร่างเพื่อเสนอแพ็กเกจ (ไม่เรียกเก็บเงิน)
                       </button> : null}
-                      {customRequestOpen ? <button className={styles.primaryButton} type="button" disabled={busy || !customTerms}
+                      {customRequestOpen ? <button className={styles.primaryButton} type="button" disabled={busy || !customTerms || customDraftDirty}
                         onClick={() => void mutate({
                           action:"approve_custom_package_request",
+                          expected_custom_terms_version:customDraftVersion,
                           billing_cycle:customBillingCycle,
                           admin_reason:customDraft.notes
                         },"อนุมัติ CUSTOM แล้ว · POS พร้อมรับรายการชำระ",true)}>อนุมัติและส่งยอดให้ POS</button> : null}
@@ -1175,7 +1215,7 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
                     </div> : <>
                       <div className={styles.formGrid}>
                         <label><span>แพ็กเกจ</span><select value={packageId} onChange={(e) => selectPackage(e.target.value)}>{data.packages.map((pkg) => <option value={pkg.id} key={pkg.id}>{pkg.name} · {pkg.code}</option>)}</select></label>
-                        <label><span>รอบชำระ</span><select value={billingCycle} onChange={(e) => changePackageCycle(e.target.value as BillingCycle)}><option value="monthly">รายเดือน</option><option value="yearly" disabled={!selectedPackageYearlyAvailable}>รายปี{!selectedPackageYearlyAvailable ? " · ยังไม่ตั้งราคา" : ""}</option></select></label>
+                        <label><span>รอบชำระ</span><select value={billingCycle} onChange={(e) => changePackageCycle(e.target.value as BillingCycle)}><option value="monthly" disabled={selectedPackage?.code === "custom" && customTerms?.proposed_billing_interval === "yearly"}>รายเดือน</option><option value="yearly" disabled={!selectedPackageYearlyAvailable}>รายปี{!selectedPackageYearlyAvailable ? " · ยังไม่ตั้งราคา" : ""}</option></select></label>
                         <label className={styles.span2}><span>หมายเหตุภายใน (Audit)</span><input placeholder={isTrial ? "เช่น เตรียมเปิดแพ็กเกจจริงหลังตรวจรับเงินรอบแรก" : "เช่น ลูกค้าขอต่ออายุ/เปลี่ยนแพ็กเกจ"} value={changeReason} onChange={(e) => setChangeReason(e.target.value)} /></label>
                       </div>
                       {!selectedPackageYearlyAvailable ? <div className={styles.securityNote}>แพ็กเกจที่เลือกยังไม่มีราคารายปี ระบบจะยังไม่สร้างรายการรายปีจนกว่าจะตั้งราคาในระบบ IT</div> : null}
@@ -1188,12 +1228,13 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
                       <div className={styles.sectionActions}>
                         <button className={styles.primaryButton} type="button"
                           disabled={busy || isPrepaidPendingTrial || !packageId || selectedPackageAmount <= 0 ||
-                            (selectedPackage?.code === "custom" && customTerms?.status !== "approved" && customTerms?.status !== "active") ||
+                            (selectedPackage?.code === "custom" && (customDraftDirty || (customTerms?.status !== "approved" && customTerms?.status !== "active"))) ||
                             (billingCycle === "yearly" && !selectedPackageYearlyAvailable)}
                           onClick={() => void mutate({
                             action: "prepare_paid_package",
                             package_id: packageId,
                             billing_cycle: billingCycle,
+                            ...(selectedPackage?.code === "custom" ? { expected_custom_terms_version: customTerms?.version } : {}),
                             auto_renew: changeAutoRenew,
                             admin_reason: changeReason
                           }, "สร้างรายการชำระแล้ว กรุณาไปตารางชำระแพ็กเกจเพื่อตรวจเงินเข้าและอนุมัติ", true)}>
