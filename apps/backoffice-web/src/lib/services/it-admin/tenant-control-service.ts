@@ -7,6 +7,7 @@ import { POS_SALES_MODE_KEYS, normalizePosSalesModes, toPosSalesModeViews, type 
 import { getSalesModeSelectionError, normalizeRequestedPosSalesModes } from "@/lib/pos-sales-mode-entitlements";
 import { ensureCustomSalesModePrerequisites } from "@/lib/services/it-admin/custom-sales-mode-provisioning";
 import { ItAdminGuardError, type ItAdminContext } from "@/lib/it-admin-guard";
+import { discountedAmount } from "@/lib/services/it-admin/custom-payment-pricing";
 import { getItQaMode } from "@/lib/server/internal-it-test-store";
 
 const ACTIVE_CONTRACT_STATUSES = ["trial", "active", "suspended"] as const;
@@ -310,13 +311,6 @@ function validateContractWindow(startIso: string, endIso: string) {
   }
 }
 
-function discountedAmount(base: unknown, discount: unknown): number {
-  const amount = Number(base ?? 0);
-  const percent = Number(discount ?? 0);
-  if (!Number.isFinite(amount) || amount < 0) return 0;
-  const normalizedDiscount = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
-  return Number((amount * (1 - normalizedDiscount / 100)).toFixed(2));
-}
 
 function packageAmount(pkg: PackageRow, billingCycle: "monthly" | "yearly"): number {
   return billingCycle === "yearly"
