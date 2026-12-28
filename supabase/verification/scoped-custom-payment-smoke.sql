@@ -349,11 +349,11 @@ $$;
 -- Auto off must not disable a previously manually prepared notice.
 UPDATE public.tenant_subscription_contracts SET auto_renew=false
 WHERE tenant_id='11111111-1111-4111-8111-111111111111';
-DO $ BEGIN
+DO $$ BEGIN
   IF app.subscription_billing_due_state('11111111-1111-4111-8111-111111111111',now())->>'status'<>'pending'
     OR app.ensure_tenant_subscription_billing_cycle('11111111-1111-4111-8111-111111111111',now())->>'reason'<>'custom_auto_disabled'
   THEN RAISE EXCEPTION 'Auto off blocked existing manually prepared notice'; END IF;
-END $;
+END $$;
 UPDATE public.tenant_subscription_contracts SET auto_renew=true
 WHERE tenant_id='11111111-1111-4111-8111-111111111111';
 -- Stale price cannot become payable or be presented as a valid CUSTOM notice.
@@ -424,14 +424,14 @@ UPDATE public.tenant_subscription_contracts SET package_id='12121212-1212-4121-8
 WHERE tenant_id='33333333-3333-4333-8333-333333333333';
 INSERT INTO public.tenant_billing_cycles VALUES ('88888888-8888-4888-8888-888888888888','33333333-3333-4333-8333-333333333333',
   '12121212-1212-4121-8121-121212121212','open',250,0,current_date,current_date+30);
-DO $ BEGIN
+DO $$ BEGIN
   IF app.ensure_tenant_subscription_billing_cycle('33333333-3333-4333-8333-333333333333',now())->>'created'<>'true'
     OR app.subscription_billing_due_state('33333333-3333-4333-8333-333333333333',now())->>'self_service_payment_allowed'<>'true'
   THEN RAISE EXCEPTION 'standard package regression'; END IF;
-END $;
+END $$;
 SELECT app.refresh_subscription_billing_lifecycle(now());
-DO $ BEGIN
+DO $$ BEGIN
   IF EXISTS(SELECT 1 FROM public.tenant_subscription_payment_requests WHERE tenant_id='33333333-3333-4333-8333-333333333333')
   THEN RAISE EXCEPTION 'standard package incorrectly received CUSTOM notice'; END IF;
-END $;
+END $$;
 ROLLBACK;
