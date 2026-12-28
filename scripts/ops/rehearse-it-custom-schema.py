@@ -74,6 +74,12 @@ def run(args, stage, data=None, timeout=120, allow_failure=False):
             match=re.search(r"(?m)^pg_restore: error: (?:could not execute query: )?(?:ERROR:\s*)?([^\r\n]{1,180})",detail)
             if match:
                 raise Failure(stage+":SYNTHETIC_ONLY:"+match.group(1))
+        if stage=="PINNED_CANDIDATE_FIXTURE":
+            # Pinned public synthetic fixture only; classify first error line.
+            detail=result.stderr.decode("utf-8","replace")
+            match=re.search(r"(?m)^ERROR:\s+(?:[0-9A-Z]{5}:\s*)?([^\r\n]{1,180})",detail)
+            if match:
+                raise Failure(stage+":SYNTHETIC_ONLY:"+match.group(1))
         raise Failure(stage + (":" + m.group(1).decode() if m else ""))
     return result.stdout
 
@@ -194,7 +200,21 @@ CREATE DATABASE cpi_it_custom_fixture WITH OWNER postgres TEMPLATE template0;
            AND NOT rolreplication AND NOT rolcanlogin AND (rolbypassrls=(rolname='service_role')))
            FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role'));""",
         "LOCAL_FIXTURE_DB_PROOF").strip()==b"t","LOCAL_FIXTURE_DB_REJECTED")
+    # The pinned Supabase image's ordinary local postgres is not a superuser.
+    # The original pinned smoke used a disposable superuser to SET ROLE
+    # service_role. Provide exactly SET (not INHERIT or ADMIN) in this newly
+    # created isolated cluster only, if it is not already available.
+    if sql(name,b"SELECT pg_has_role('postgres','service_role','SET');",
+           "LOCAL_FIXTURE_ACTOR_CHECK").strip()!=b"t":
+        sql(name,b"GRANT service_role TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;",
+            "LOCAL_ONLY_FIXTURE_ACTOR_MEMBERSHIP","postgres",admin=True)
+    guard(sql(name,b"BEGIN; SET LOCAL ROLE service_role; SELECT current_user='service_role'; ROLLBACK;",
+          "LOCAL_FIXTURE_ACTOR_PROOF").strip()==b"t","LOCAL_FIXTURE_ACTOR_REJECTED")
     if source:
+        # Explicit, least-privilege synthetic usage instead of relying on the
+        # special implicit template0 public-schema ACL.
+        sql(name,b"""REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO service_role,anon,authenticated;""","SOURCE_EXPLICIT_SCHEMA_USAGE")
         sql(name,b"""
 CREATE ROLE cpi_it_custom_capture_parent NOLOGIN INHERIT BYPASSRLS;
 GRANT pg_read_all_data, pg_monitor TO cpi_it_custom_capture_parent;
@@ -229,6 +249,8 @@ WITH ns AS (SELECT oid,nspname FROM pg_namespace WHERE nspname IN ('public','cpi
 rels AS (SELECT c.*,n.nspname FROM pg_class c JOIN ns n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','S','v','m')),
 fns AS (SELECT p.*,n.nspname FROM pg_proc p JOIN ns n ON n.oid=p.pronamespace WHERE p.prokind='f')
 SELECT jsonb_build_object(
+ 'schemas',(SELECT jsonb_agg(jsonb_build_array(nspname,pg_get_userbyid(nspowner),
+  ARRAY(SELECT x::text FROM unnest(nspacl) x ORDER BY x::text)) ORDER BY nspname) FROM pg_namespace WHERE nspname IN ('public','cpi_it_canary')),
  'relations',(SELECT jsonb_agg(jsonb_build_array(nspname,relname,relkind,pg_get_userbyid(relowner),relrowsecurity,relforcerowsecurity,
   ARRAY(SELECT x::text FROM unnest(relacl) x ORDER BY x::text)) ORDER BY nspname,relname) FROM rels),
  'columns',(SELECT jsonb_agg(jsonb_build_array(r.nspname,r.relname,a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,pg_get_expr(d.adbin,d.adrelid))
@@ -309,6 +331,9 @@ def restore(name, archive, before, candidate, suffix):
       AND (SELECT count(*)=0 FROM cpi_it_canary.probe)
       AND (SELECT NOT is_called FROM cpi_it_canary.seq)
       AND (SELECT relrowsecurity FROM pg_class WHERE oid='cpi_it_canary.probe'::regclass)
+      AND has_schema_privilege('service_role','public','USAGE')
+      AND has_table_privilege('service_role','public.tenant_custom_package_terms','SELECT')
+      AND has_table_privilege('service_role','public.tenant_custom_package_terms','UPDATE')
       AND has_table_privilege('authenticated','cpi_it_canary.probe','SELECT')
       AND NOT has_table_privilege('anon','cpi_it_canary.probe','SELECT')
       AND NOT EXISTS(SELECT 1 FROM pg_extension WHERE extname<>'plpgsql');""","RESTORE_ROW_ACL_PROOF").strip()==b"t",
@@ -316,6 +341,13 @@ def restore(name, archive, before, candidate, suffix):
     print("IT_CUSTOM_SYNTHETIC_SCHEMA_RESTORE_PARITY_PASS",flush=True)
     # Candidate only now, after proving the restored baseline is empty.
     sql(name,candidate,"PINNED_CANDIDATE_INSTALL")
+    guard(sql(name,b"""SELECT pg_has_role('postgres','service_role','SET')
+       AND has_schema_privilege('service_role','public','USAGE')
+       AND has_function_privilege('service_role','public.it_scoped_custom_payment_transition(uuid,uuid,bigint,uuid,uuid,text,text,text,jsonb)','EXECUTE')
+       AND NOT has_function_privilege('anon','public.it_scoped_custom_payment_transition(uuid,uuid,bigint,uuid,uuid,text,text,text,jsonb)','EXECUTE')
+       AND NOT has_function_privilege('authenticated','public.it_scoped_custom_payment_transition(uuid,uuid,bigint,uuid,uuid,text,text,text,jsonb)','EXECUTE');""",
+       "CANDIDATE_ACTOR_ACL_PROOF").strip()==b"t","CANDIDATE_ACTOR_ACL_REJECTED")
+    print("IT_CUSTOM_SYNTHETIC_CANDIDATE_ACTOR_ACL_PASS",flush=True)
     sql(name,suffix,"PINNED_CANDIDATE_FIXTURE")
     print("IT_CUSTOM_PINNED_CANDIDATE_ON_RESTORED_FIXTURE_PASS",flush=True)
 
