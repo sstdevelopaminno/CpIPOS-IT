@@ -186,7 +186,7 @@ def proof_args(plan,strict,mode="native-plan"):
  'external_safe',NOT EXISTS(SELECT 1 FROM pg_foreign_server) AND NOT EXISTS(SELECT 1 FROM pg_subscription)
    AND NOT EXISTS(SELECT 1 FROM pg_foreign_table),
  'fingerprint',({FINGERPRINT}));"""
-    return [PG/"psql","-XqAtw","-v","ON_ERROR_STOP=1",
+    return [PG/"psql","-XqAtw","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose",
       "-c","SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
       "-c","SET search_path=pg_catalog","-c","SET statement_timeout='15s'","-c","SET lock_timeout='2s'",
       "-c","BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
@@ -425,9 +425,14 @@ ALTER EXTENSION plpgsql ADD SEQUENCE cpi_it_mock_net.queue_id_seq;""","LOCAL_MAT
 DO $ BEGIN EXECUTE format('ALTER ROLE cpi_it_custom_capture_login VALID UNTIL %L',
  clock_timestamp()+interval '300 seconds'); END $;""","LOCAL_PROTOCOL_ROLE","postgres",admin=True)
         actual_args=proof_args(plan,strict,"fixture")
-        raw_meta=fixture.dex(name,["psql","-h","127.0.0.1","-U",fixture.LOGIN,"-d",fixture.DB,*actual_args[1:]],
-            "LOCAL_PSQL_PROTOCOL",synthetic_password=True)
-        parsed=metadata(raw_meta)
+        reply=fixture.dex(name,["psql","-h","127.0.0.1","-U",fixture.LOGIN,"-d",fixture.DB,*actual_args[1:]],
+            "LOCAL_PSQL_PROTOCOL",synthetic_password=True,allow_failure=True)
+        if reply.returncode:
+            # Fixed inert synthetic fixture only; bounded error category. Never used in live.
+            err=re.search(rb"ERROR:\s+([0-9A-Z]{5}):\s*([^\r\n]{1,150})",reply.stderr)
+            if err: print("SYNTHETIC_PROTOCOL_SQLSTATE="+err.group(1).decode()+" "+err.group(2).decode("utf-8","replace"),flush=True)
+            raise Rejected("LOCAL_PSQL_PROTOCOL_REJECTED")
+        parsed=metadata(reply.stdout)
         require(parsed["matrix"] is True and parsed["event_count"]==0,"LOCAL_PROTOCOL_METADATA_REJECTED")
         print("IT_CUSTOM_NATIVE_PSQL_PROTOCOL_SIMULATION_PASS",flush=True)
         fixture.sql(name,b"GRANT UPDATE ON cpi_it_mock_cron.details TO cpi_it_custom_capture_parent;","LOCAL_MATRIX_EXTRA")
@@ -463,7 +468,12 @@ def main():
     plan=load("plan-it-custom-one-shot-token.py","plan")
     fixture=load("rehearse-it-custom-schema.py","fixture")
     if a.selftest or a.synthetic: selftest(plan,strict)
-    if a.synthetic: synthetic(fixture,plan,strict)
+    if a.synthetic:
+        try: synthetic(fixture,plan,strict)
+        except fixture.Failure as exc:
+            code=str(exc)
+            require(re.fullmatch(r"[A-Z0-9_]+(?::[0-9A-Z]{5})?",code) is not None,"SYNTHETIC_STAGE_FAILED")
+            raise Rejected("SYNTHETIC_STAGE_"+code) from None
     if a.live:
         live_guard(fixture)
         # Do all runtime dependency checks before the token is consumed.
