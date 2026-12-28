@@ -71,3 +71,26 @@ jobs:
           # the actual reviewed production function/trigger definitions.
           psql -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE custom_payment_realistic_fixture"
           PGDATABASE=custom_payment_realistic_fixture psql -X -v ON_ERROR_STOP=1 -f supabase/verification/scoped-custom-payment-realistic-smoke.sql
+          # All following DDL is against the same disposable PostgreSQL database.
+          # Check the release rehearsal embeds precisely the three tested candidates.
+          python3 - <<'PY'
+          from pathlib import Path
+          directory=Path('supabase/verification')
+          release=(directory/'scoped-custom-payment-release-install.sql').read_text()
+          for name in ('scoped-custom-payment-candidate.sql','scoped-custom-payment-auto-candidate.sql','scoped-custom-payment-recurring-candidate.sql'):
+              path=directory/name
+              start=f'-- BEGIN EXACT CANDIDATE: {path}\n'
+              end=f'\n-- END EXACT CANDIDATE: {path}\n'
+              assert release.count(start)==release.count(end)==1
+              assert release.split(start,1)[1].split(end,1)[0]==path.read_text().rstrip()
+          PY
+          export PGDATABASE=custom_payment_realistic_fixture
+          test "$(psql -X -At -c 'select current_database()')" = custom_payment_realistic_fixture
+          # The realistic fixture already installed the candidates; its data rolled back.
+          psql -X -v ON_ERROR_STOP=1 -f supabase/verification/scoped-custom-payment-release-rollback.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/verification/scoped-custom-payment-release-install.sql
+          test "$(psql -X -At -c 'select count(*) from public.it_scoped_custom_billing_tenants')" = 0
+          psql -X -v ON_ERROR_STOP=1 -f supabase/verification/scoped-custom-payment-release-rollback.sql
+          test "$(psql -X -At -c "select to_regclass('public.it_scoped_custom_billing_tenants') is null")" = t
+          test "$(psql -X -At -c 'select (select count(*) from public.tenants)+(select count(*) from public.tenant_subscription_payment_requests)+(select count(*) from public.tenant_subscription_settlements)+(select count(*) from public.tenant_subscription_receipts)')" = 0
+          echo 'EMPTY-SCOPE RELEASE / PRE-ACTIVATION ROLLBACK PASS'
