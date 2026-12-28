@@ -103,10 +103,11 @@ export async function submitLinePackagePaymentSlip(input: {
     snapshot.due.currency==="THB" &&
     Number(open.data.metadata?.expected_amount)===snapshot.due.outstanding_amount &&
     snapshot.due.outstanding_amount>0);
-  if (!cycle && !isScopedCustomCyclelessNotice({
+  const cyclelessPrepared=!cycle && isScopedCustomCyclelessNotice({
     tenantId:input.session.tenantId,packageCode:snapshot.package.code,dueKind:snapshot.due.kind,
     prepared,metadata:open.data?.metadata
-  })) {
+  });
+  if (!cycle && !cyclelessPrepared) {
     throw new LinePaymentSlipError("billing_cycle_missing", "ระบบยังไม่สามารถเปิดรอบบิลได้ กรุณาลองใหม่", 503);
   }
   const renewalIntent=Boolean(open.data && snapshot.package.code!=="custom" &&
@@ -211,7 +212,15 @@ export async function submitLinePackagePaymentSlip(input: {
   }
 
   let provisional: { granted?: boolean; review_deadline?: string; provisional_access_expires_at?: string } | null = null;
-  if (scan.status === "verified" && scan.checks.passed && scan.model !== "mock") {
+  if (scan.status === "verified" && scan.checks.passed && scan.model !== "mock" && cyclelessPrepared) {
+    // The existing provisional grant RPC requires a canonical cycle. The
+    // slip and scan are saved, IT is notified, and review/verified settlement
+    // remains required. Do not manufacture a cycle or grant POS access here.
+    await db.from("tenant_subscription_payment_requests").update({
+      auto_check_status: "needs_review",
+      auto_check_reason: "scoped_custom_cycleless_verified_awaits_it_review"
+    }).eq("id", inserted.data.id).eq("tenant_id", input.session.tenantId).eq("status", "pending");
+  } else if (scan.status === "verified" && scan.checks.passed && scan.model !== "mock") {
     const granted = await db.rpc("grant_provisional_subscription_access", {
       p_request_id: inserted.data.id,
       p_scan: scan,

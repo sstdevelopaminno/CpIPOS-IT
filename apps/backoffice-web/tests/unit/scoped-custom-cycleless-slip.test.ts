@@ -98,6 +98,19 @@ describe("cycleless approved two-tenant CUSTOM payment", () => {
     expect(m.insert).not.toHaveBeenCalled();
     expect(m.rpc).not.toHaveBeenCalled(); // no bank settlement or provisional grant for this mock scan
   });
+  it("keeps an automatically matched cycleless slip for IT confirmation, without provisional access", async () => {
+    m.scan.mockResolvedValue({ status: "verified", model: "fixture-vision", parsed: { amount: 5123 },
+      checks: { passed: true, amount_match: true, payee_match: true, issues: [] }, error_message: null });
+    const result = await submit(a);
+    expect(result.request.status).toBe("pending");
+    expect(result.request.provisional_access).toBe(false);
+    expect(m.update).toHaveBeenCalledWith({
+      auto_check_status: "needs_review",
+      auto_check_reason: "scoped_custom_cycleless_verified_awaits_it_review",
+    });
+    expect(m.rpc).not.toHaveBeenCalled();
+    expect(m.push).toHaveBeenCalledTimes(1);
+  });
   it("permits a scoped manual renewal without Auto-created cycle, preserving the request", async () => {
     m.snapshot.mockResolvedValue(snapshot({ due: { ...snapshot().due, kind: "subscription" } }));
     const result = await submit(b);
