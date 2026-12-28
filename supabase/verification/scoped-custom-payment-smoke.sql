@@ -84,6 +84,17 @@ begin
     raise exception 'fixture_rollback';
   exception when others then if sqlerrm<>'fixture_rollback' then raise; end if; end;
   begin
+    update public.tenant_custom_package_terms set monthly_price=10000000.01 where tenant_id=tenant;
+    perform public.fixture_expect_rejection(tenant,9,rid,'prepare','custom_payment_amount_changed',10000000.01);
+    raise exception 'fixture_rollback';
+  exception when others then if sqlerrm<>'fixture_rollback' then raise; end if; end;
+  begin
+    update public.tenant_custom_package_terms set monthly_price=10000000 where tenant_id=tenant;
+    perform public.it_scoped_custom_payment_transition(tenant,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',9,rid,
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','prepare','monthly','trial_conversion','{"expected_amount":10000000}');
+    raise exception 'fixture_rollback';
+  exception when others then if sqlerrm<>'fixture_rollback' then raise; end if; end;
+  begin
     update public.tenant_custom_package_terms set max_users=1000000 where tenant_id=tenant;
     perform public.fixture_expect_rejection(tenant,9,rid,'prepare','custom_payment_settlement_incompatible',5100);
     raise exception 'fixture_rollback';

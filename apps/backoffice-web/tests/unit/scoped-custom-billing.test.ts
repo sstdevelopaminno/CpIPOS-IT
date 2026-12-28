@@ -19,6 +19,8 @@ describe("two-tenant CUSTOM billing incident",()=>{
       expect(scopedCustomPrices({...quote,proposed_billing_interval:null})).toBeNull();
       expect(scopedCustomPrices({...quote,monthly_discount_percent:10})).toBeNull();
       expect(scopedCustomPrices({...quote,max_users:1000000})).toBeNull();
+      expect(scopedCustomPrices({...quote,monthly_price:10000000.01})).toBeNull();
+      expect(scopedCustomPrices({...quote,monthly_price:10000000})?.monthly_price).toBe(10000000);
       expect(scopedCustomPrices({...quote,proposed_billing_interval:"yearly"})).toEqual({package_id:"custom",version:8,monthly_price:0,yearly_price:60000});
     }
     expect(scopedCustomPrices(null)).toBeNull();

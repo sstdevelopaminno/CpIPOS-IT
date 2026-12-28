@@ -80,7 +80,7 @@ begin
     or t.max_users is null or t.max_users not between 1 and 999999
   then raise exception 'custom_payment_settlement_incompatible' using errcode='P0001'; end if;
   amount := case when p_billing_cycle='monthly' then t.monthly_price else t.yearly_price end;
-  if amount is null or amount <= 0
+  if amount is null or amount <= 0 or amount > 10000000
     or p_metadata->>'expected_amount' is null
     or (p_metadata->>'expected_amount')::numeric is distinct from amount
   then raise exception 'custom_payment_amount_changed' using errcode='P0001'; end if;

@@ -21,7 +21,7 @@ export function scopedCustomPrices(terms: ScopedCustomTerms | null) {
   const monthly = terms.proposed_billing_interval === "monthly";
   const rawAmount = Number(monthly ? terms.monthly_price : terms.yearly_price);
   const discount = monthly ? terms.monthly_discount_percent : terms.yearly_discount_percent;
-  if (!Number.isFinite(rawAmount) || rawAmount <= 0 || discount == null || Number(discount) !== 0) return null;
+  if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 10_000_000 || discount == null || Number(discount) !== 0) return null;
   return { package_id: terms.package_id, version: terms.version,
     monthly_price: monthly ? rawAmount : 0, yearly_price: monthly ? 0 : rawAmount };
 }
