@@ -142,3 +142,97 @@ do $$ begin
   if exists(select 1 from public.tenant_subscription_contracts where status<>'trial') or exists(select 1 from public.tenant_subscription_settlements) then raise exception 'unexpected settlement or contract write'; end if;
   if has_function_privilege('anon','public.it_scoped_custom_payment_transition(uuid,uuid,bigint,uuid,uuid,text,text,text,jsonb)','EXECUTE') or has_function_privilege('authenticated','public.it_scoped_custom_payment_transition(uuid,uuid,bigint,uuid,uuid,text,text,text,jsonb)','EXECUTE') then raise exception 'unsafe grants'; end if;
 end $$;
+
+
+-- Automatic first notice verification. Everything in this block is rolled back,
+-- so the existing concurrency fixture that follows this file retains its state.
+BEGIN;
+ALTER TABLE public.tenants ADD COLUMN is_active boolean NOT NULL DEFAULT true;
+ALTER TABLE public.tenant_subscription_contracts ADD COLUMN id uuid NOT NULL DEFAULT gen_random_uuid(),
+  ADD COLUMN billing_interval text NOT NULL DEFAULT 'monthly',ADD COLUMN amount_per_cycle numeric NOT NULL DEFAULT 0,
+  ADD COLUMN auto_renew boolean NOT NULL DEFAULT true,ADD COLUMN ended_at timestamptz NOT NULL DEFAULT now()+interval '2 days';
+ALTER TABLE public.tenant_data_lifecycle ADD COLUMN lifecycle_status text NOT NULL DEFAULT 'trial',
+  ADD COLUMN access_locked boolean NOT NULL DEFAULT false,ADD COLUMN lock_reason text,
+  ADD COLUMN data_home text NOT NULL DEFAULT 'primary',ADD COLUMN migration_status text NOT NULL DEFAULT 'idle',
+  ADD COLUMN trial_expires_at timestamptz NOT NULL DEFAULT now()+interval '2 days';
+ALTER TABLE public.tenant_subscription_payment_requests ADD COLUMN created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE public.tenant_subscription_settlements ADD COLUMN tenant_id uuid;
+CREATE TABLE public.tenant_billing_cycles(tenant_id uuid NOT NULL);
+CREATE SCHEMA app;
+GRANT USAGE ON SCHEMA app TO service_role;
+CREATE FUNCTION app.ensure_tenant_subscription_billing_cycle(uuid,timestamptz) RETURNS jsonb
+LANGUAGE sql AS $$ SELECT '{"created":false,"reason":"amount_missing"}'::jsonb $$;
+CREATE FUNCTION app.refresh_subscription_billing_lifecycle(p_as_of timestamptz DEFAULT now()) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app AS $$
+DECLARE v_row record; v_result jsonb; v_opened integer:=0;
+BEGIN
+  FOR v_row IN SELECT id FROM public.tenants WHERE is_active LOOP
+    v_result:=app.ensure_tenant_subscription_billing_cycle(v_row.id,p_as_of);
+    if coalesce((v_result->>'created')::boolean,false) then
+      v_opened:=v_opened+1;
+    end if;
+  END LOOP;
+  RETURN jsonb_build_object('cycles_opened_or_synced',v_opened);
+END;
+$$;
+REVOKE ALL ON FUNCTION app.refresh_subscription_billing_lifecycle(timestamptz) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION app.refresh_subscription_billing_lifecycle(timestamptz) TO service_role;
+\ir scoped-custom-payment-auto-candidate.sql
+
+DELETE FROM public.tenant_subscription_payment_requests;
+UPDATE public.tenant_subscription_contracts SET created_at=now()-interval '1 day';
+UPDATE public.tenant_custom_package_terms SET status='approved',approved_at=now()
+WHERE tenant_id='33333333-3333-4333-8333-333333333333';
+-- Existing manual path, kept separate: if manual won, automatic must not duplicate.
+SET ROLE service_role;
+SELECT public.it_scoped_custom_payment_transition('11111111-1111-4111-8111-111111111111',
+  'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',8,'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','prepare','monthly','trial_conversion','{"expected_amount":5100}');
+SELECT app.refresh_subscription_billing_lifecycle(now());
+SELECT app.refresh_subscription_billing_lifecycle(now());
+RESET ROLE;
+DO $$ BEGIN
+  IF (SELECT count(*) FROM public.tenant_subscription_payment_requests)<>2 THEN RAISE EXCEPTION 'manual or automatic duplicate'; END IF;
+  IF (SELECT metadata->>'automatic_first_notice' FROM public.tenant_subscription_payment_requests WHERE tenant_id='22222222-2222-4222-8222-222222222222') IS DISTINCT FROM 'true'
+     OR (SELECT (metadata->>'expected_amount')::numeric FROM public.tenant_subscription_payment_requests WHERE tenant_id='22222222-2222-4222-8222-222222222222') IS DISTINCT FROM 3800::numeric
+     OR EXISTS(SELECT 1 FROM public.tenant_subscription_payment_requests WHERE tenant_id='33333333-3333-4333-8333-333333333333')
+     THEN RAISE EXCEPTION 'automatic price or isolation failure'; END IF;
+  IF EXISTS(SELECT 1 FROM public.tenant_subscription_payment_requests WHERE status<>'pending' OR amount_reported IS NOT NULL OR evidence_url IS NOT NULL)
+     OR EXISTS(SELECT 1 FROM public.tenant_subscription_contracts WHERE status<>'trial' OR amount_per_cycle<>0)
+     OR EXISTS(SELECT 1 FROM public.tenant_billing_cycles)
+     OR EXISTS(SELECT 1 FROM public.tenant_subscription_settlements)
+     OR EXISTS(SELECT 1 FROM public.tenant_data_lifecycle WHERE access_locked OR lifecycle_status<>'trial')
+     THEN RAISE EXCEPTION 'automatic notice must not alter payment facts or access'; END IF;
+  IF has_function_privilege('anon','app.it_scoped_custom_first_notice(uuid,timestamptz)','EXECUTE')
+     OR has_function_privilege('authenticated','app.it_scoped_custom_first_notice(uuid,timestamptz)','EXECUTE')
+     OR has_function_privilege('service_role','app.it_scoped_custom_first_notice(uuid,timestamptz)','EXECUTE')
+     THEN RAISE EXCEPTION 'unsafe automatic helper grant'; END IF;
+END $$;
+SET ROLE service_role;
+SELECT public.fixture_expect_notice_lock('22222222-2222-4222-8222-222222222222');
+SELECT public.fixture_expect_rejection('22222222-2222-4222-8222-222222222222',10,
+  'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','prepare','custom_payment_open_request',3800);
+RESET ROLE;
+UPDATE public.tenant_subscription_payment_requests SET status='rejected'
+WHERE tenant_id='22222222-2222-4222-8222-222222222222';
+SELECT app.refresh_subscription_billing_lifecycle(now());
+DO $$ BEGIN
+  IF (SELECT count(*) FROM public.tenant_subscription_payment_requests WHERE tenant_id='22222222-2222-4222-8222-222222222222')<>1
+     OR EXISTS(SELECT 1 FROM public.tenant_subscription_payment_requests WHERE tenant_id='22222222-2222-4222-8222-222222222222' AND status='pending')
+     THEN RAISE EXCEPTION 'rejected notice automatically reopened'; END IF;
+END $$;
+-- Due window, approved status, and auto-renew controls remain fail-closed.
+DELETE FROM public.tenant_subscription_payment_requests;
+UPDATE public.tenant_data_lifecycle SET trial_expires_at=now()+interval '20 days'
+WHERE tenant_id='11111111-1111-4111-8111-111111111111';
+UPDATE public.tenant_subscription_contracts SET auto_renew=false
+WHERE tenant_id='22222222-2222-4222-8222-222222222222';
+SELECT app.refresh_subscription_billing_lifecycle(now());
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM public.tenant_subscription_payment_requests) THEN RAISE EXCEPTION 'early/disabled notice'; END IF; END $$;
+UPDATE public.tenant_data_lifecycle SET trial_expires_at=now()+interval '2 days'
+WHERE tenant_id='11111111-1111-4111-8111-111111111111';
+UPDATE public.tenant_custom_package_terms SET status='draft'
+WHERE tenant_id='11111111-1111-4111-8111-111111111111';
+SELECT app.refresh_subscription_billing_lifecycle(now());
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM public.tenant_subscription_payment_requests) THEN RAISE EXCEPTION 'draft terms notice'; END IF; END $$;
+ROLLBACK;
