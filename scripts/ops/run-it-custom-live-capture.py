@@ -422,8 +422,8 @@ ALTER EXTENSION plpgsql ADD SEQUENCE cpi_it_mock_net.queue_id_seq;""","LOCAL_MAT
         # Run the *same psql command sequence* as the native path, under the
         # fixture login/parent and exact inert exception set, not only a SQL snippet.
         fixture.sql(name,b"""ALTER ROLE cpi_it_custom_capture_parent LOGIN PASSWORD NULL;
-DO $ BEGIN EXECUTE format('ALTER ROLE cpi_it_custom_capture_login VALID UNTIL %L',
- clock_timestamp()+interval '300 seconds'); END $;""","LOCAL_PROTOCOL_ROLE","postgres",admin=True)
+DO $$ BEGIN EXECUTE format('ALTER ROLE cpi_it_custom_capture_login VALID UNTIL %L',
+ clock_timestamp()+interval '300 seconds'); END $$;""","LOCAL_PROTOCOL_ROLE","postgres",admin=True)
         actual_args=proof_args(plan,strict,"fixture")
         reply=fixture.dex(name,["psql","-h","127.0.0.1","-U",fixture.LOGIN,"-d",fixture.DB,*actual_args[1:]],
             "LOCAL_PSQL_PROTOCOL",synthetic_password=True,allow_failure=True)
