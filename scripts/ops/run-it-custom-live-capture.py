@@ -24,6 +24,8 @@ from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[2]
 REPO="sstdevelopaminno/CpIPOS-IT"
+BRANCH="refs/heads/ops/it-custom-live-capture-20261228"
+WORKFLOW=REPO+"/.github/workflows/it-custom-live-capture.yml@"+BRANCH
 ISSUER_SECRET="CPI_IT_CUSTOM_ONE_SHOT_PAT"
 PG=Path("/usr/lib/postgresql/17/bin")
 HOST="aws-1-ap-south-1.pooler.supabase.com"
@@ -238,29 +240,47 @@ def toc_filter(raw,events):
     require(entries>0 and omitted==events,"TOC_EVENT_INVENTORY_REJECTED")
     return ("\n".join(out)+"\n").encode()
 
-def live_guard(fixture):
-    e=os.environ
-    require(e.get("GITHUB_ACTIONS")=="true" and e.get("GITHUB_REPOSITORY")==REPO
-       and e.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and e.get("GITHUB_REF")=="refs/heads/main"
-       and e.get("RUNNER_ENVIRONMENT")=="github-hosted" and e.get("RUNNER_OS")=="Linux"
-       and e.get("GITHUB_RUN_ATTEMPT")=="1" and e.get("CPI_IT_CUSTOM_LIVE_APPROVED")=="true"
-       and e.get("CPI_IT_CUSTOM_SCOPE_VERIFIED")=="true"
-       and e.get("CPI_IT_CUSTOM_EXCEPTION_APPROVED")=="true",
-       "PROTECTED_MAIN_REQUIRED")
+def branch_context(e):
     sha=e.get("GITHUB_SHA","")
-    require(re.fullmatch(r"[a-f0-9]{40}",sha) and e.get("CPI_IT_CUSTOM_APPROVED_SHA")==sha
-       and run(["git","-C",ROOT,"rev-parse","HEAD"],"HEAD_CHECK").decode().strip()==sha,
-       "APPROVED_SHA_REJECTED")
-    for k in e:
-        if k in (ISSUER_SECRET,"CPI_IT_CUSTOM_LIVE_APPROVED","CPI_IT_CUSTOM_APPROVED_SHA",
-                 "CPI_IT_CUSTOM_SCOPE_VERIFIED","CPI_IT_CUSTOM_EXCEPTION_APPROVED"): continue
-        require(not k.startswith(fixture.NO_CREDS),"UNEXPECTED_CREDENTIAL_OR_OVERRIDE")
+    require(e.get("GITHUB_ACTIONS")=="true" and e.get("GITHUB_REPOSITORY")==REPO
+       and e.get("GITHUB_EVENT_NAME")=="push" and e.get("GITHUB_REF")==BRANCH
+       and e.get("GITHUB_WORKFLOW_REF")==WORKFLOW and e.get("GITHUB_WORKFLOW_SHA")==sha
+       and e.get("RUNNER_ENVIRONMENT")=="github-hosted" and e.get("RUNNER_OS")=="Linux"
+       and e.get("GITHUB_RUN_ATTEMPT")=="1" and re.fullmatch(r"[a-f0-9]{40}",sha),
+       "PROTECTED_BRANCH_CONTEXT_REQUIRED")
+    return sha
+
+def verify_local_dependencies(fixture):
     for tool in ("psql","pg_dump","pg_restore"):
         version=run([PG/tool,"--version"],"PG17_CLIENT_REQUIRED").decode().strip()
         require(re.search(r"\b17\.[0-9]+\b",version),"PG17_CLIENT_REQUIRED")
     require(run(["docker","context","inspect","--format","{{.Endpoints.docker.Host}}"],"LOCAL_DOCKER_REQUIRED").decode().strip().startswith("unix://"),"REMOTE_DOCKER_REJECTED")
     run(["docker","image","inspect",fixture.IMAGE],"PINNED_IMAGE_REQUIRED")
     require(run(["git","-C",fixture.CANDIDATE,"rev-parse","HEAD"],"CANDIDATE_PIN_FAILED").decode().strip()==fixture.PIN,"CANDIDATE_PIN_REJECTED")
+
+def branch_preflight(fixture):
+    e=os.environ
+    sha=branch_context(e)
+    require(fixture.no_credential_env(e),"NO_TOKEN_PREFLIGHT_CREDENTIAL_REJECTED")
+    require(run(["git","-C",ROOT,"rev-parse","HEAD"],"HEAD_CHECK").decode().strip()==sha,"BRANCH_HEAD_REJECTED")
+    verify_local_dependencies(fixture)
+    print("IT_CUSTOM_EXACT_BRANCH_NO_TOKEN_PREFLIGHT_PASS",flush=True)
+
+def live_guard(fixture):
+    e=os.environ
+    sha=branch_context(e)
+    require(e.get("CPI_IT_CUSTOM_LIVE_APPROVED")=="true"
+       and e.get("CPI_IT_CUSTOM_SCOPE_VERIFIED")=="true"
+       and e.get("CPI_IT_CUSTOM_EXCEPTION_APPROVED")=="true",
+       "PROTECTED_BRANCH_OWNER_APPROVAL_REQUIRED")
+    require(e.get("CPI_IT_CUSTOM_APPROVED_SHA")==sha
+       and run(["git","-C",ROOT,"rev-parse","HEAD"],"HEAD_CHECK").decode().strip()==sha,
+       "APPROVED_SHA_REJECTED")
+    for k in e:
+        if k in (ISSUER_SECRET,"CPI_IT_CUSTOM_LIVE_APPROVED","CPI_IT_CUSTOM_APPROVED_SHA",
+                 "CPI_IT_CUSTOM_SCOPE_VERIFIED","CPI_IT_CUSTOM_EXCEPTION_APPROVED"): continue
+        require(not k.startswith(fixture.NO_CREDS),"UNEXPECTED_CREDENTIAL_OR_OVERRIDE")
+    verify_local_dependencies(fixture)
 
 def capture(work,plan,strict,fixture):
     ca=ca_preflight(work)
@@ -351,7 +371,20 @@ def local_restore(fixture,archive,m,*,synthetic=False):
 def selftest(plan,strict):
     wf=(ROOT/".github/workflows/it-custom-live-capture.yml").read_text()
     require(wf.endswith(LOCKED) and "workflow_dispatch:" not in wf and "secrets." not in wf
+      and "push:\n    branches: [ops/it-custom-live-capture-20261228]" in wf
+      and "--branch-preflight" in wf
       and "upload-artifact" not in wf and "pull_request_target:" not in wf,"LIVE_WORKFLOW_LOCK_REJECTED")
+    context={"GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":REPO,"GITHUB_EVENT_NAME":"push",
+      "GITHUB_REF":BRANCH,"GITHUB_WORKFLOW_REF":WORKFLOW,"GITHUB_WORKFLOW_SHA":"a"*40,"GITHUB_SHA":"a"*40,
+      "RUNNER_ENVIRONMENT":"github-hosted","RUNNER_OS":"Linux","GITHUB_RUN_ATTEMPT":"1"}
+    require(branch_context(context)=="a"*40,"BRANCH_CONTEXT_FIXTURE_REJECTED")
+    for key,bad in (("GITHUB_REF","refs/heads/main"),("GITHUB_EVENT_NAME","pull_request"),
+                    ("GITHUB_RUN_ATTEMPT","2"),("GITHUB_WORKFLOW_SHA","b"*40),
+                    ("GITHUB_WORKFLOW_REF",REPO+"/.github/workflows/other.yml@"+BRANCH),
+                    ("RUNNER_ENVIRONMENT","self-hosted")):
+        try: branch_context(dict(context,**{key:bad}))
+        except Rejected: pass
+        else: raise Rejected("BAD_BRANCH_CONTEXT_ACCEPTED")
     class Response:
         status=201
         def geturl(self): return plan.ENDPOINT
@@ -462,7 +495,7 @@ CREATE EVENT TRIGGER cpi_inert_ddl_event ON ddl_command_end EXECUTE FUNCTION pub
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     g=p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--selftest",action="store_true");g.add_argument("--synthetic",action="store_true");g.add_argument("--live",action="store_true")
+    g.add_argument("--selftest",action="store_true");g.add_argument("--synthetic",action="store_true");g.add_argument("--live",action="store_true");g.add_argument("--branch-preflight",action="store_true")
     a=p.parse_args()
     strict=load("plan-it-custom-protected-schema.py","strict")
     plan=load("plan-it-custom-one-shot-token.py","plan")
@@ -474,6 +507,7 @@ def main():
             code=str(exc)
             require(re.fullmatch(r"[A-Z0-9_]+(?::[0-9A-Z]{5})?",code) is not None,"SYNTHETIC_STAGE_FAILED")
             raise Rejected("SYNTHETIC_STAGE_"+code) from None
+    if a.branch_preflight: branch_preflight(fixture)
     if a.live:
         live_guard(fixture)
         # Do all runtime dependency checks before the token is consumed.

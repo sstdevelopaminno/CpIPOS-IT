@@ -15,7 +15,7 @@ capture, project changes, or deployment by this PR.
   supported expiry. The issuer token must be manually revoked immediately after
   use, including failure; a PAT is reusable until revocation/expiry. Never send
   a token through chat, logs, ordinary repository variables or files.
-- Verify protected manual main workflow, exact approved SHA, explicit owner attestations for verified scope and approved exception risk, hosted Linux,
+- Verify exact dedicated branch push workflow, immutable workflow SHA and exact approved SHA, explicit owner attestations for verified scope and approved exception risk, hosted Linux,
   first run attempt, dependency checks before token use, explicit READ ONLY
   session, expiring native child identity and SET-only role, exact extension
   object membership and effective write/maintenance/reference grant matrix.
@@ -39,13 +39,17 @@ capture, project changes, or deployment by this PR.
   using only synthetic fixtures. Incompatible real constraints or missing
   metadata must fail closed; never weaken checks to obtain a green result.
 - The live invocation path is present for review, but the job is hard disabled;
-  no dispatch/secret/environment is configured. Future activation must use a
-  trusted default-branch workflow with protected environment reviewer,
-  branch restrictions, strict secret handling, PG17 tools and pinned Docker
-  image prepared before secret delivery, exact SHA approval, isolated runner,
-  and immediate PAT revocation/removal from secret storage. Do not merge this
-  stack into main simply to enable dispatch: main deployment is a separate
-  change-control concern. Owner approval and reviewed activation required.
+  the dedicated protected Environment it-custom-schema-capture was created
+  and verified with one exact branch rule (ops/it-custom-live-capture-20261228), required
+  reviewer, self-review prevented and administrator bypass disabled; no
+  secrets or variables. A push to this exact branch now triggers a separate
+  credential-free runner/tool/image preflight, not the live job. No main
+  merge is needed to test the branch workflow. Future activation requires
+  a separately reviewed change to the hard lock, independently triggered
+  run and environment approval by a different authorized reviewer, exact
+  approved SHA and scope/exception attestations, isolated runner, and
+  immediate PAT revocation/removal from secret storage. Never weaken the
+  self-review rule to get past a blocked run. Owner approval required.
 - Success of synthetic CI or even a scoped live restore is not protected
   Preview, full schema parity or release approval. No real billing data, no
   migration registration, no merge/deploy or paid infrastructure authorized.
