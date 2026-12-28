@@ -6,7 +6,6 @@ Both databases run in newly created network-none pinned-image containers.
 """
 import argparse
 from contextlib import contextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -53,6 +52,28 @@ def run(args, stage, data=None, timeout=120, allow_failure=False):
         # All SQL is a fixed public synthetic fixture. Output only a fixed
         # category, SQLSTATE if present, and bounded diagnostic classification.
         m = re.search(rb"ERROR:\s+([0-9A-Z]{5}):", result.stderr)
+        if stage=="SYNTHETIC_RESTORE_FAILED":
+            # Fixed synthetic archive only; enumerate errors, not raw dump or SQL.
+            detail=result.stderr.decode("utf-8","replace")
+            for pattern, code in (
+                (r'schema .* already exists', 'SCHEMA_ALREADY_EXISTS'),
+                (r'role .* does not exist', 'ROLE_MISSING'),
+                (r'grant options cannot be granted back', 'GRANTOR_CYCLE'),
+                (r'permission denied', 'PERMISSION_DENIED'),
+                (r'must be (?:member|owner)', 'OWNER_OR_MEMBERSHIP'),
+                (r'could not connect|connection .* failed', 'LOCAL_CONNECTION_FAILED'),
+                (r'unrecognized option|invalid option', 'CLIENT_OPTION_REJECTED'),
+                (r'extension .* (?:not available|does not exist)', 'EXTENSION_MISSING'),
+                (r'function .* does not exist', 'FUNCTION_MISSING'),
+                (r'already exists', 'OBJECT_ALREADY_EXISTS'),
+            ):
+                if re.search(pattern,detail,re.IGNORECASE):
+                    raise Failure(stage+":"+code)
+            # Only a bounded first exception line from this generated synthetic
+            # archive may be visible; never dump the SQL command or any archive.
+            match=re.search(r"(?m)^pg_restore: error: (?:could not execute query: )?(?:ERROR:\s*)?([^\r\n]{1,180})",detail)
+            if match:
+                raise Failure(stage+":SYNTHETIC_ONLY:"+match.group(1))
         raise Failure(stage + (":" + m.group(1).decode() if m else ""))
     return result.stdout
 
@@ -264,6 +285,21 @@ def restore(name, archive, before, candidate, suffix):
     inspect_isolated(name)
     toc=dex(name,["pg_restore","--list"],"DESTINATION_TOC_FAILED",archive).decode()
     validate_toc(toc)
+    # An explicitly selected public schema can include CREATE SCHEMA rather
+    # than the full-dump special case. Examine generated synthetic DDL in
+    # memory and remove the target's otherwise-empty template0 public schema
+    # only if the archive actually creates it. Never drop an external schema.
+    restore_sql=dex(name,["pg_restore","--schema-only","--no-publications","--no-subscriptions","--file=-"],
+                    "SYNTHETIC_RESTORE_DDL_INSPECT",archive,timeout=120)
+    guard(len(restore_sql)<16*1024*1024,"RESTORE_DDL_SIZE_REJECTED")
+    if re.search(rb'(?m)^CREATE SCHEMA (?:"public"|public);\s*$',restore_sql):
+        guard(sql(name,b"""SELECT current_database()='cpi_it_custom_fixture'
+          AND EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='public')
+          AND NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public')
+          AND NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public');""",
+          "EMPTY_PUBLIC_SCHEMA_PROOF").strip()==b"t","EMPTY_PUBLIC_SCHEMA_REJECTED")
+        sql(name,b"DROP SCHEMA public;","DISPOSABLE_EMPTY_PUBLIC_SCHEMA_REMOVE",admin=True)
+        print("IT_CUSTOM_SYNTHETIC_TEMPLATE_PUBLIC_RECREATION",flush=True)
     # Restore only into verified blank disposable database. Preserve owners/ACLs.
     dex(name,["pg_restore","-w","-U","supabase_admin","--exit-on-error","--single-transaction","--schema-only",
               "--no-publications","--no-subscriptions","-d",DB],"SYNTHETIC_RESTORE_FAILED",archive,timeout=300,user="postgres")
