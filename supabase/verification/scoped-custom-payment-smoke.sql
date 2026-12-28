@@ -319,6 +319,11 @@ BEGIN
   if lower(v_package.code)='custom' and v_req.metadata->>'source'='it_custom_agreement' then
     null;
   end if;
+  -- The real-definition fixture verifies all four downstream call sites.
+  -- Keep their exact date casts here so the candidate's drift guard can also
+  -- be exercised by this legacy minimal source/Auto stub.
+  perform jsonb_build_array(v_base::date,v_new_expiry::date,
+    v_base::date,v_new_expiry::date,v_base::date,v_new_expiry::date,v_base::date,v_new_expiry::date);
   return jsonb_build_array(
       coalesce(nullif(v_req.currency,''),'THB'), false, v_base, v_new_expiry,
       'fixture-only');

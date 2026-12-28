@@ -120,7 +120,7 @@ END $test$;
 -- Month two, using the real expiry computed by real settlement (simulated time
 -- affects only this isolated scheduler call, not production or bank time).
 DO $test$
-DECLARE asof timestamptz; a jsonb; b jsonb; req uuid; cycle uuid; prior_end date; paid jsonb; replay jsonb;
+DECLARE asof timestamptz; a jsonb; b jsonb; req uuid; cycle uuid; prior_start date; prior_end date; paid jsonb; replay jsonb;
 BEGIN
  SELECT subscription_expires_at-interval '2 days' INTO asof FROM public.tenant_data_lifecycle WHERE tenant_id='11111111-1111-4111-8111-111111111111';
  PERFORM app.refresh_subscription_billing_lifecycle(asof);
@@ -135,17 +135,21 @@ BEGIN
    OR EXISTS(SELECT 1 FROM public.tenant_subscription_payment_requests WHERE tenant_id='22222222-2222-4222-8222-222222222222' AND status='pending')
    OR EXISTS(SELECT 1 FROM public.tenant_billing_cycles WHERE tenant_id='22222222-2222-4222-8222-222222222222' AND status NOT IN ('paid','cancelled'))
  THEN RAISE EXCEPTION 'month two canonical cycle / Auto off: A=% B=%',a,b; END IF;
- SELECT period_end INTO prior_end FROM public.tenant_billing_cycles WHERE id=cycle;
+ SELECT period_start,period_end INTO prior_start,prior_end FROM public.tenant_billing_cycles WHERE id=cycle;
  UPDATE public.tenant_subscription_payment_requests SET status='under_review',amount_reported=5123,evidence_url='fixture-renewal'
  WHERE id=req;
  paid:=public.settle_subscription_payment(req,'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','fixture-A-second',now(),5123);
  replay:=public.settle_subscription_payment(req,'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','fixture-A-second',now(),5123);
- IF paid->>'billing_cycle_id' IS DISTINCT FROM cycle::text OR (paid->>'period_end')::date IS DISTINCT FROM prior_end
+ IF paid->>'billing_cycle_id' IS DISTINCT FROM cycle::text OR (paid->>'period_start')::date IS DISTINCT FROM prior_start OR (paid->>'period_end')::date IS DISTINCT FROM prior_end
    OR paid->>'first_paid_activation' IS DISTINCT FROM 'false' OR replay->>'already_settled' IS DISTINCT FROM 'true'
    OR (SELECT count(*) FROM public.tenant_subscription_receipts WHERE tenant_id='11111111-1111-4111-8111-111111111111')<>2
+   OR NOT EXISTS(SELECT 1 FROM public.tenant_subscription_settlements s WHERE s.billing_cycle_id=cycle
+      AND s.period_start=prior_start AND s.period_end=prior_end)
+   OR NOT EXISTS(SELECT 1 FROM public.tenant_subscription_receipts r WHERE r.billing_cycle_id=cycle
+      AND (r.package_snapshot->>'period_start')::date=prior_start AND (r.package_snapshot->>'period_end')::date=prior_end)
    OR NOT EXISTS(SELECT 1 FROM public.tenant_subscription_contracts WHERE tenant_id='11111111-1111-4111-8111-111111111111' AND status='active' AND auto_renew)
    OR EXISTS(SELECT 1 FROM public.tenant_subscription_payment_requests WHERE tenant_id IN ('33333333-3333-4333-8333-333333333333','44444444-4444-4444-8444-444444444444'))
- THEN RAISE EXCEPTION 'month two settlement / scope mismatch'; END IF;
+ THEN RAISE EXCEPTION 'month two settlement / scope mismatch: paid=% replay=% canonical=%..%',paid,replay,prior_start,prior_end; END IF;
  BEGIN
   UPDATE public.tenant_subscription_receipts SET amount=1 WHERE id=(paid->>'receipt_id')::uuid;
   RAISE EXCEPTION 'receipt unexpectedly editable';

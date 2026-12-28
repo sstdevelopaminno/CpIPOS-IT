@@ -29,3 +29,30 @@ export function matchesScopedVersion(expected: unknown, current: number | null) 
   return current === null ? expected === null : typeof expected === "number" &&
     Number.isSafeInteger(expected) && expected > 0 && expected === current;
 }
+
+/** The existing verified settlement can create the first or manually prepared
+ * CUSTOM billing cycle. This is NOT a generic cycle exception: it only
+ * accepts a locally verified prepared request for an explicitly scoped tenant,
+ * with the exact approved quote snapshot. The caller must independently match
+ * the canonical due-state request ID, package, currency, amount and status. */
+export function isScopedCustomCyclelessNotice(input: {
+  tenantId: string; packageCode: string | null; dueKind: string;
+  prepared: boolean; metadata: Record<string, unknown> | null | undefined;
+}, configured = process.env.IT_CUSTOM_BILLING_SCOPE_TENANTS ?? "") {
+  const m = input.metadata;
+  if (!input.prepared || !isScopedCustomBilling(input.tenantId, configured) ||
+      input.packageCode !== "custom" || !["trial", "subscription"].includes(input.dueKind) ||
+      !m || m.kind !== "payment_notice" || m.source !== "it_custom_agreement" ||
+      (m.billing_cycle_id != null && m.billing_cycle_id !== "")) return false;
+  const snapshot = m.custom_terms_snapshot;
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return false;
+  const terms = snapshot as Record<string, unknown>;
+  const interval = m.billing_interval;
+  if ((interval !== "monthly" && interval !== "yearly") || terms.proposed_billing_interval !== interval) return false;
+  const amount = Number(m.expected_amount);
+  const approvedAmount = Number(interval === "monthly" ? terms.monthly_price : terms.yearly_price);
+  const version = Number(terms.terms_version);
+  return Number.isFinite(amount) && amount > 0 && amount <= 10_000_000 &&
+    approvedAmount === amount && Number.isSafeInteger(version) && version > 0 &&
+    Number(m.custom_terms_version) === version;
+}

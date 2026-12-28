@@ -2,6 +2,7 @@ import "server-only";
 
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import type { LineSupportSession } from "@/lib/support-chat/line-support-auth";
+import { isScopedCustomBilling, isScopedCustomCyclelessNotice } from "@/lib/services/it-admin/scoped-custom-billing";
 
 type PaymentAccountRow = {
   billing_bank_name: string;
@@ -240,7 +241,7 @@ export async function getLinePackagePaymentSnapshot(
   const selfService=rawDue.self_service_payment_allowed===true;
   const supportRequired=rawDue.support_required===true;
 
-  const prepared=Boolean(openRow && openRow.status==="pending" && !openRow.evidence_url &&
+  const matchingPrepared=Boolean(openRow && openRow.status==="pending" && !openRow.evidence_url &&
     openRow.amount_reported==null && openRow.requested_package_id===packageId &&
     (openRow.metadata?.source==="it_tenant_control" ||
       (openRow.metadata?.source==="it_custom_agreement" && !!openRow.metadata?.custom_terms_snapshot)) &&
@@ -253,6 +254,12 @@ export async function getLinePackagePaymentSnapshot(
     String(rawDue.currency??"THB")==="THB" &&
     String(openRow.metadata?.billing_interval||"")===String(contract?.billing_interval||"") &&
     !supportRequired);
+  const checkScopedCycleless=packageRow?.code==="custom" && !rawDue.billing_cycle_id &&
+    isScopedCustomBilling(session.tenantId);
+  const prepared=matchingPrepared && (!checkScopedCycleless || isScopedCustomCyclelessNotice({
+    tenantId:session.tenantId,packageCode:packageRow?.code??null,dueKind:String(rawDue.kind??""),
+    prepared:matchingPrepared && rawDue.package_id===packageId && dueStatus==="pending",metadata:openRow?.metadata
+  }));
   // A pending renewal intent from the POS can legitimately freeze ordinary
   // self-service payment in the canonical due state. Allow submitting evidence
   // to that SAME pending request only when the current billing cycle, package,

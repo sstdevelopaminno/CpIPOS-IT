@@ -5,6 +5,7 @@ import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
 import { scanSubscriptionSlipFromPrimary, type SubscriptionSlipScanResult } from "@/lib/payments/subscription-slip-ai";
 import { getLinePackagePaymentSnapshot } from "@/lib/payments/line-payment-service";
 import type { LineSupportSession } from "@/lib/support-chat/line-support-auth";
+import { isScopedCustomBilling, isScopedCustomCyclelessNotice } from "@/lib/services/it-admin/scoped-custom-billing";
 import { dispatchSupportPush } from "@/lib/support-chat/support-push";
 
 export const SUBSCRIPTION_SLIP_BUCKET = "subscription-payment-evidence";
@@ -52,7 +53,11 @@ export async function submitLinePackagePaymentSlip(input: {
       409
     );
   }
-  if (!snapshot.due.billing_cycle_id) {
+  // Preserve the canonical-cycle requirement for every regular package and
+  // every non-scoped tenant. A scoped CUSTOM invoice must still pass the
+  // exact pending-request validation below before a cycleless upload.
+  const scopedCustom=snapshot.package.code==="custom" && isScopedCustomBilling(input.session.tenantId);
+  if (!snapshot.due.billing_cycle_id && !scopedCustom) {
     throw new LinePaymentSlipError("billing_cycle_missing", "ระบบยังไม่สามารถเปิดรอบบิลได้ กรุณาลองใหม่", 503);
   }
   // An IT-created pending request with no slip is a payable notice, not
@@ -98,6 +103,12 @@ export async function submitLinePackagePaymentSlip(input: {
     snapshot.due.currency==="THB" &&
     Number(open.data.metadata?.expected_amount)===snapshot.due.outstanding_amount &&
     snapshot.due.outstanding_amount>0);
+  if (!cycle && !isScopedCustomCyclelessNotice({
+    tenantId:input.session.tenantId,packageCode:snapshot.package.code,dueKind:snapshot.due.kind,
+    prepared,metadata:open.data?.metadata
+  })) {
+    throw new LinePaymentSlipError("billing_cycle_missing", "ระบบยังไม่สามารถเปิดรอบบิลได้ กรุณาลองใหม่", 503);
+  }
   const renewalIntent=Boolean(open.data && snapshot.package.code!=="custom" &&
     open.data.status==="pending" && !open.data.evidence_url && open.data.amount_reported==null &&
     open.data.metadata?.kind==="renewal_intent" &&

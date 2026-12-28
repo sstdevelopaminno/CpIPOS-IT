@@ -192,6 +192,23 @@ BEGIN
       v_base, v_new_expiry,$new$;
   IF (length(v_def)-length(replace(v_def,v_old,'')))<>length(v_old)
   THEN RAISE EXCEPTION 'custom_settlement_auto_flag_drift'; END IF;
+  v_def:=replace(v_def,v_old,v_new);
+
+  -- Existing settlement stores Bangkok canonical periods as timestamptz at
+  -- local midnight, but ::date in the UTC database is the previous day.
+  -- Preserve legacy behavior for every non-scoped payment. Only the exact
+  -- four financial/document date casts for these CUSTOM tenants change.
+  v_old:='v_base::date';
+  v_new:=$date$case when lower(v_package.code)='custom' and app.it_scoped_custom_billing_enabled(v_req.tenant_id)
+      then (v_base at time zone 'Asia/Bangkok')::date else v_base::date end$date$;
+  IF (length(v_def)-length(replace(v_def,v_old,'')))<>4*length(v_old)
+    THEN RAISE EXCEPTION 'custom_settlement_period_start_drift'; END IF;
+  v_def:=replace(v_def,v_old,v_new);
+  v_old:='v_new_expiry::date';
+  v_new:=$date$case when lower(v_package.code)='custom' and app.it_scoped_custom_billing_enabled(v_req.tenant_id)
+      then (v_new_expiry at time zone 'Asia/Bangkok')::date else v_new_expiry::date end$date$;
+  IF (length(v_def)-length(replace(v_def,v_old,'')))<>4*length(v_old)
+    THEN RAISE EXCEPTION 'custom_settlement_period_end_drift'; END IF;
   EXECUTE replace(v_def,v_old,v_new);
 END
 $patch$;
