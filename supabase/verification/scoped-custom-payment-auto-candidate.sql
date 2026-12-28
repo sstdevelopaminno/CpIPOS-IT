@@ -1,5 +1,7 @@
 -- Candidate only; install after scoped-custom-payment-candidate.sql in isolated verification.
 -- No new cron, no POS RPC change, no contract/access/settlement/receipt writes.
+-- Expired trials locked solely by the existing trial-expired policy may still
+-- receive a notice in their allowed payment window; the notice never unlocks POS.
 -- The existing billing refresh opens one first-trial payment notice only for the two
 -- independently scoped tenants, then existing verified settlement and normal billing take over.
 CREATE FUNCTION app.it_scoped_custom_first_notice(p_tenant_id uuid, p_as_of timestamptz)
@@ -48,7 +50,12 @@ BEGIN
   IF NOT FOUND THEN RETURN false; END IF;
   SELECT * INTO l FROM public.tenant_data_lifecycle WHERE tenant_id=p_tenant_id;
   IF NOT FOUND OR l.lifecycle_status IS NULL OR l.lifecycle_status NOT IN ('trial','expired')
-     OR l.access_locked IS DISTINCT FROM false OR l.lock_reason IS NOT NULL
+     OR NOT coalesce((
+       (l.access_locked IS FALSE AND l.lock_reason IS NULL)
+       OR (l.lifecycle_status='expired' AND l.access_locked IS TRUE
+           AND l.lock_reason='trial_expired' AND l.trial_expires_at IS NOT NULL
+           AND l.trial_expires_at<=p_as_of)
+     ),false)
      OR l.data_home IS DISTINCT FROM 'primary' OR l.migration_status IS DISTINCT FROM 'idle'
      OR coalesce(l.metadata->>'quota_exempt','false')='true'
      OR coalesce(l.metadata->>'prepaid_activation_state','')='pending_trial_completion'
