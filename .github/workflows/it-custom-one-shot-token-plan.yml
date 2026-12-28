@@ -1,0 +1,41 @@
+name: IT CUSTOM one-shot token preparation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/it-custom-one-shot-token-plan.yml'
+      - 'scripts/ops/plan-it-custom-one-shot-token.py'
+      - 'scripts/ops/plan-it-custom-protected-schema.py'
+      - 'scripts/ops/rehearse-it-custom-schema.py'
+      - 'docs/it-custom-one-shot-token-plan.md'
+permissions:
+  contents: read
+concurrency:
+  group: it-custom-one-shot-token-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  synthetic-issuer-contract:
+    if: github.repository == 'sstdevelopaminno/CpIPOS-IT' && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify one-attempt scope, response contract and workflow lock
+        run: python3 -B scripts/ops/plan-it-custom-one-shot-token.py --selftest
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: edf717bf23ce3b71fc5eb6bf23bc10ab4f8367bc
+          path: .it-custom-candidate
+          persist-credentials: false
+      - name: Exercise exact extension exception set using disconnected inert fixture objects
+        run: python3 -B scripts/ops/plan-it-custom-one-shot-token.py --synthetic
+  protected-issuer:
+    if: ${{ false }}
+    permissions: {}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: No issuer activation or credentials authorized
+        run: exit 1
