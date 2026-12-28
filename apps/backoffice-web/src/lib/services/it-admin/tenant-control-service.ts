@@ -8,6 +8,7 @@ import { getSalesModeSelectionError, normalizeRequestedPosSalesModes } from "@/l
 import { ensureCustomSalesModePrerequisites } from "@/lib/services/it-admin/custom-sales-mode-provisioning";
 import { ItAdminGuardError, type ItAdminContext } from "@/lib/it-admin-guard";
 import { getItQaMode } from "@/lib/server/internal-it-test-store";
+import { isScopedCustomBilling, matchesScopedVersion, scopedCustomPrices } from "./scoped-custom-billing";
 
 const ACTIVE_CONTRACT_STATUSES = ["trial", "active", "suspended"] as const;
 const BILLING_CYCLES = new Set(["monthly", "yearly"]);
@@ -179,6 +180,7 @@ export type TenantControlInput = {
   custom_monthly_price?: number;
   custom_yearly_price?: number | null;
   custom_proposed_billing_interval?: string;
+  expected_custom_terms_version?: number | null;
   custom_monthly_discount_percent?: number;
   custom_yearly_discount_percent?: number;
   custom_max_branches?: number;
@@ -589,6 +591,7 @@ export async function loadTenantControlCenter(context: ItAdminContext, tenantId:
     contract: contractView,
     current_package: currentPackage,
     internal_it_test_mode: itTestMode,
+    scoped_custom_billing: isScopedCustomBilling(tenantId),
     lifecycle,
     usage: {
       active_devices: devicesResult.count ?? 0,
@@ -666,6 +669,12 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
   const action = authorizeTenantAction(context, input.action);
   const tenant = await loadTenant(context, tenantId);
   const now = new Date().toISOString();
+  const scopedCustom = isScopedCustomBilling(tenantId);
+  const requireScopedVersion = (version: number | null) => {
+    if (scopedCustom && !matchesScopedVersion(input.expected_custom_terms_version, version)) {
+      throw new ItAdminGuardError("custom_draft_changed", "ข้อเสนอ CUSTOM เปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุด", 409);
+    }
+  };
 
   if (action === "set_it_test_mode") {
     if (!["it_admin", "it_support"].includes(String(context.profile.platform_role)) || !await getItQaMode(context, tenantId)) {
@@ -986,6 +995,7 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       .eq("tenant_id",tenantId).maybeSingle<CustomTermsRow>();
     if (currentResult.error) throw new Error(`custom_terms_query_failed:${currentResult.error.message}`);
     const current = currentResult.data;
+    requireScopedVersion(current?.version ?? null);
 
     const readNumber = (value: unknown, fallback: number, min: number, max: number, label: string) => {
       const parsed = Number(value ?? fallback);
@@ -1076,11 +1086,18 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       approved_at: null,
       updated_at: now
     };
-    const saved = await context.supabase.from("tenant_custom_package_terms")
-      .upsert(payload,{onConflict:"tenant_id"})
+    const termsTable = context.supabase.from("tenant_custom_package_terms");
+    const scopedWrite = scopedCustom
+      ? current ? termsTable.update(payload).eq("tenant_id", tenantId).eq("version", current.version) : termsTable.insert(payload)
+      : termsTable.upsert(payload,{onConflict:"tenant_id"});
+    const saved = await scopedWrite
       .select("tenant_id,package_id,status,proposed_billing_interval,monthly_price,yearly_price,monthly_discount_percent,yearly_discount_percent,max_branches,max_devices,max_users,retention_months,max_products,monthly_bill_limit,storage_limit_gb,feature_overrides,notes,version,approved_by,approved_at,created_at,updated_at")
-      .single<CustomTermsRow>();
-    if (saved.error) throw new Error(`custom_terms_save_failed:${saved.error.message}`);
+      .maybeSingle<CustomTermsRow>();
+    if (scopedCustom && saved.error?.message.includes("custom_payment_terms_locked_by_notice")) {
+      throw new ItAdminGuardError("custom_payment_terms_locked_by_notice", "มีรายการชำระ CUSTOM รอดำเนินการ กรุณาจัดการรายการเดิมก่อนแก้ไขข้อเสนอ", 409);
+    }
+    if (scopedCustom && (saved.error?.code === "23505" || (!saved.error && !saved.data))) throw new ItAdminGuardError("custom_draft_changed", "ข้อเสนอ CUSTOM เปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุด", 409);
+    if (saved.error || !saved.data) throw new Error(`custom_terms_save_failed:${saved.error?.message ?? "missing row"}`);
 
     await audit(context,tenantId,"custom_package_terms_draft_saved","tenant_custom_package_terms",tenantId,
       current ? asRecord(current) : {}, asRecord(saved.data), { package_id: customPackage.data.id });
@@ -1175,6 +1192,7 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
     if (!draft.data || draft.data.status !== "draft") {
       throw new ItAdminGuardError("custom_draft_required", "กรุณาบันทึกร่าง CUSTOM ก่อนอนุมัติข้อเสนอ", 409);
     }
+    requireScopedVersion(draft.data.version);
     const cycle = draft.data.proposed_billing_interval ??
       (customTermsAmount(draft.data, "monthly") > 0 ? "monthly" : "yearly");
     const amount = customTermsAmount(draft.data, cycle);
@@ -1221,6 +1239,7 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
     if (termsResult.error) throw new Error(`custom_terms_query_failed:${termsResult.error.message}`);
     if (!termsResult.data) throw new ItAdminGuardError("custom_terms_required","กรุณากำหนดรายละเอียด CUSTOM ก่อนอนุมัติ",422);
     const terms = termsResult.data;
+    requireScopedVersion(terms.version);
     if (terms.proposed_billing_interval && terms.proposed_billing_interval !== billingCycle) {
       throw new ItAdminGuardError("custom_proposal_cycle_mismatch", "รอบบิลที่อนุมัติไม่ตรงกับข้อเสนอ CUSTOM ที่บันทึกไว้ กรุณาตรวจสอบรอบบิล", 409);
     }
@@ -1256,53 +1275,65 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       custom_agreed_by: context.auth.userId,
       note: optionalText(input.admin_reason,600) ?? (requestResult.data.metadata?.note ?? "")
     };
-    const requestUpdate = await context.supabase.from("tenant_subscription_payment_requests")
-      .update({
-        status:"pending",
-        amount_reported:null,
-        evidence_url:null,
-        reviewed_at:null,
-        reviewed_by:null,
-        review_note:null,
-        metadata:requestMetadata,
-        updated_at:now
-      }).eq("id",requestResult.data.id).eq("tenant_id",tenantId);
-    if (requestUpdate.error) throw new Error(`custom_request_approval_failed:${requestUpdate.error.message}`);
-
-    const termsUpdate = await context.supabase.from("tenant_custom_package_terms")
-      .update({status:"approved",approved_by:context.auth.userId,approved_at:now,updated_at:now})
-      .eq("tenant_id",tenantId).eq("package_id",customPackage.data.id);
-    if (termsUpdate.error) throw new Error(`custom_terms_approval_failed:${termsUpdate.error.message}`);
-
-    const lifecycle = await loadLifecycle(context,tenantId);
-    if (lifecycle) {
-      const lifecycleMetadata = asRecord(lifecycle.metadata);
-      await updateLifecycle(context,tenantId,{
-        metadata:{...lifecycleMetadata,sales_retention_months:terms.retention_months,custom_terms_version:terms.version}
+    if (scopedCustom) {
+      const result = await context.supabase.rpc("it_scoped_custom_payment_transition", {
+        p_tenant_id: tenantId, p_package_id: customPackage.data.id, p_expected_version: terms.version,
+        p_request_id: requestResult.data.id, p_actor_id: context.auth.userId,
+        p_action: "approve", p_billing_cycle: billingCycle, p_request_type: null, p_metadata: requestMetadata
       });
-    }
-
-    const overrides = terms.feature_overrides ?? {};
-    const existingFeatures = await context.supabase.from("tenant_feature_subscriptions")
-      .select("id,feature_code,source").eq("tenant_id",tenantId).is("branch_id",null)
-      .returns<Array<{id:string;feature_code:string;source:string}>>();
-    if (existingFeatures.error) throw new Error(`custom_feature_query_failed:${existingFeatures.error.message}`);
-    const existingByCode = new Map((existingFeatures.data ?? []).map((row)=>[row.feature_code,row]));
-    for (const row of existingFeatures.data ?? []) {
-      if (row.source === "custom_contract" && !Object.prototype.hasOwnProperty.call(overrides,row.feature_code)) {
-        const removed = await context.supabase.from("tenant_feature_subscriptions").delete().eq("id",row.id);
-        if (removed.error) throw new Error(`custom_feature_remove_failed:${removed.error.message}`);
+      if (result.error || result.data !== requestResult.data.id) {
+        throw new ItAdminGuardError("custom_payment_transition_rejected", "ไม่สามารถอนุมัติข้อเสนอ CUSTOM ได้ กรุณาโหลดข้อมูลล่าสุดและตรวจสอบคำขอเดิม", 409);
       }
-    }
-    for (const [featureCode,isEnabled] of Object.entries(overrides)) {
-      if (typeof isEnabled !== "boolean") continue;
-      const existing = existingByCode.get(featureCode);
-      const result = existing
-        ? await context.supabase.from("tenant_feature_subscriptions")
-            .update({is_enabled:isEnabled,source:"custom_contract",updated_at:now}).eq("id",existing.id)
-        : await context.supabase.from("tenant_feature_subscriptions")
-            .insert({tenant_id:tenantId,branch_id:null,feature_code:featureCode,is_enabled:isEnabled,source:"custom_contract"});
-      if (result.error) throw new Error(`custom_feature_save_failed:${result.error.message}`);
+    } else {
+      const requestUpdate = await context.supabase.from("tenant_subscription_payment_requests")
+        .update({
+          status:"pending",
+          amount_reported:null,
+          evidence_url:null,
+          reviewed_at:null,
+          reviewed_by:null,
+          review_note:null,
+          metadata:requestMetadata,
+          updated_at:now
+        }).eq("id",requestResult.data.id).eq("tenant_id",tenantId);
+      if (requestUpdate.error) throw new Error(`custom_request_approval_failed:${requestUpdate.error.message}`);
+
+      const termsUpdate = await context.supabase.from("tenant_custom_package_terms")
+        .update({status:"approved",approved_by:context.auth.userId,approved_at:now,updated_at:now})
+        .eq("tenant_id",tenantId).eq("package_id",customPackage.data.id);
+      if (termsUpdate.error) throw new Error(`custom_terms_approval_failed:${termsUpdate.error.message}`);
+
+      const lifecycle = await loadLifecycle(context,tenantId);
+      if (lifecycle) {
+        const lifecycleMetadata = asRecord(lifecycle.metadata);
+        await updateLifecycle(context,tenantId,{
+          metadata:{...lifecycleMetadata,sales_retention_months:terms.retention_months,custom_terms_version:terms.version}
+        });
+      }
+
+      const overrides = terms.feature_overrides ?? {};
+      const existingFeatures = await context.supabase.from("tenant_feature_subscriptions")
+        .select("id,feature_code,source").eq("tenant_id",tenantId).is("branch_id",null)
+        .returns<Array<{id:string;feature_code:string;source:string}>>();
+      if (existingFeatures.error) throw new Error(`custom_feature_query_failed:${existingFeatures.error.message}`);
+      const existingByCode = new Map((existingFeatures.data ?? []).map((row)=>[row.feature_code,row]));
+      for (const row of existingFeatures.data ?? []) {
+        if (row.source === "custom_contract" && !Object.prototype.hasOwnProperty.call(overrides,row.feature_code)) {
+          const removed = await context.supabase.from("tenant_feature_subscriptions").delete().eq("id",row.id);
+          if (removed.error) throw new Error(`custom_feature_remove_failed:${removed.error.message}`);
+        }
+      }
+      for (const [featureCode,isEnabled] of Object.entries(overrides)) {
+        if (typeof isEnabled !== "boolean") continue;
+        const existing = existingByCode.get(featureCode);
+        const result = existing
+          ? await context.supabase.from("tenant_feature_subscriptions")
+              .update({is_enabled:isEnabled,source:"custom_contract",updated_at:now}).eq("id",existing.id)
+          : await context.supabase.from("tenant_feature_subscriptions")
+              .insert({tenant_id:tenantId,branch_id:null,feature_code:featureCode,is_enabled:isEnabled,source:"custom_contract"});
+        if (result.error) throw new Error(`custom_feature_save_failed:${result.error.message}`);
+      }
+
     }
 
     invalidateTenantFeatureGateCache(tenantId);
@@ -1394,8 +1425,16 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       if (customTerms.data.proposed_billing_interval && customTerms.data.proposed_billing_interval !== billingCycle) {
         throw new ItAdminGuardError("custom_proposal_cycle_mismatch", "รอบบิลไม่ตรงกับข้อเสนอ CUSTOM ที่อนุมัติไว้", 409);
       }
+      requireScopedVersion(customTerms.data.version);
       customTermsForPayment = customTerms.data;
-      expectedAmount = customTermsAmount(customTerms.data,billingCycle);
+      if (scopedCustom) {
+        const compatible = scopedCustomPrices(customTerms.data);
+        const amount = billingCycle === "monthly" ? compatible?.monthly_price : compatible?.yearly_price;
+        if (!amount) throw new ItAdminGuardError("custom_payment_settlement_incompatible", "ข้อเสนอ CUSTOM ยังไม่พร้อมสำหรับการยืนยันชำระ กรุณาตรวจสถานะ รอบบิล ราคาและส่วนลด", 409);
+        expectedAmount = amount;
+      } else {
+        expectedAmount = customTermsAmount(customTerms.data,billingCycle);
+      }
     }
     if (!Number.isFinite(expectedAmount) || expectedAmount <= 0) {
       throw new ItAdminGuardError(
@@ -1475,30 +1514,45 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       } : {})
     };
 
-    const inserted = await context.supabase
-      .from("tenant_subscription_payment_requests")
-      .insert({
-        id: requestId,
-        tenant_id: tenantId,
-        requested_package_id: packageId,
-        request_type: requestType,
-        amount_reported: null,
-        currency: "THB",
-        evidence_url: null,
-        status: "pending",
-        metadata
-      })
-      .select("id")
-      .single<{ id: string }>();
-    if (inserted.error || !inserted.data) {
-      if (inserted.error?.code === "23505") {
-        throw new ItAdminGuardError(
-          "open_payment_request_exists",
-          "ร้านนี้มีรายการชำระที่กำลังรอตรวจสอบอยู่แล้ว กรุณาเปิดตารางชำระแพ็กเกจเพื่อตรวจสอบรายการเดิม",
-          409
-        );
+    let insertedId: string;
+    if (scopedCustom && customTermsForPayment) {
+      const result = await context.supabase.rpc("it_scoped_custom_payment_transition", {
+        p_tenant_id: tenantId, p_package_id: packageId, p_expected_version: customTermsForPayment.version,
+        p_request_id: requestId, p_actor_id: context.auth.userId,
+        p_action: "prepare", p_billing_cycle: billingCycle, p_request_type: requestType, p_metadata: metadata
+      });
+      if (result.error || result.data !== requestId) {
+        throw new ItAdminGuardError("custom_payment_transition_rejected", "ไม่สามารถสร้างรายการชำระ CUSTOM ได้ กรุณาโหลดข้อมูลล่าสุดและตรวจสอบรายการเดิม", 409);
       }
-      throw new Error(`subscription_payment_request_create_failed:${inserted.error?.message ?? "unknown"}`);
+      insertedId = requestId;
+    } else {
+      const inserted = await context.supabase
+        .from("tenant_subscription_payment_requests")
+        .insert({
+          id: requestId,
+          tenant_id: tenantId,
+          requested_package_id: packageId,
+          request_type: requestType,
+          amount_reported: null,
+          currency: "THB",
+          evidence_url: null,
+          status: "pending",
+          metadata
+        })
+        .select("id")
+        .single<{ id: string }>();
+      if (inserted.error || !inserted.data) {
+        if (inserted.error?.code === "23505") {
+          throw new ItAdminGuardError(
+            "open_payment_request_exists",
+            "ร้านนี้มีรายการชำระที่กำลังรอตรวจสอบอยู่แล้ว กรุณาเปิดตารางชำระแพ็กเกจเพื่อตรวจสอบรายการเดิม",
+            409
+          );
+        }
+        throw new Error(`subscription_payment_request_create_failed:${inserted.error?.message ?? "unknown"}`);
+      }
+
+      insertedId = inserted.data.id;
     }
 
     await audit(
@@ -1506,7 +1560,7 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       tenantId,
       "subscription_payment_request_created_by_it",
       "tenant_subscription_payment_requests",
-      inserted.data.id,
+      insertedId,
       {},
       {
         tenant_id: tenantId,

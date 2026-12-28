@@ -101,6 +101,7 @@ type ControlData = {
   contract: Contract;
   current_package: Package | null;
   internal_it_test_mode: "full" | "simulate" | null;
+  scoped_custom_billing?: boolean;
   lifecycle?: Lifecycle;
   usage: { active_devices: number; cashier_active: number; assigned_users: number; online_devices_5m: number };
   sales_modes: PosSalesModeView[];
@@ -406,6 +407,10 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
         : Number(custom?.monthly_price ?? 0) <= 0 && Number(custom?.yearly_price ?? 0) > 0
           ? "yearly" : "monthly";
     setCustomBillingCycle(preferredCycle);
+    if (next.scoped_custom_billing && next.current_package?.code === "custom") {
+      setBillingCycle(preferredCycle);
+      setChangeEndDate(addBillingDate(changeStart, preferredCycle));
+    }
 
     setNotice({
       customer_title: next.pos_notice?.title ?? "ระบบถูกระงับชั่วคราว",
@@ -1007,6 +1012,7 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
                       <button className={styles.secondaryButton} type="button" disabled={busy}
                         onClick={() => void mutate({
                           action:"update_custom_package_terms",
+                          ...(data.scoped_custom_billing ? { expected_custom_terms_version: customTerms?.version ?? null } : {}),
                           custom_monthly_price:Number(customDraft.monthly_price || 0),
                           custom_yearly_price:Number(customDraft.yearly_price || 0),
                           custom_proposed_billing_interval:customBillingCycle,
@@ -1031,13 +1037,14 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
                       ) : null}
                       {customTerms?.status === "draft" && !customRequestOpen ? <button
                         className={styles.primaryButton} type="button" disabled={busy}
-                        onClick={() => void mutate({action:"approve_custom_terms_draft"},
+                        onClick={() => void mutate({action:"approve_custom_terms_draft", ...(data.scoped_custom_billing ? { expected_custom_terms_version: customTerms.version } : {})},
                           "อนุมัติข้อเสนอ CUSTOM แล้ว · ยังไม่เปลี่ยนแพ็กเกจหรือเรียกเก็บเงิน",true)}>
                         อนุมัติร่างเพื่อเสนอแพ็กเกจ (ไม่เรียกเก็บเงิน)
                       </button> : null}
                       {customRequestOpen ? <button className={styles.primaryButton} type="button" disabled={busy || !customTerms}
                         onClick={() => void mutate({
                           action:"approve_custom_package_request",
+                          ...(data.scoped_custom_billing ? { expected_custom_terms_version: customTerms?.version } : {}),
                           billing_cycle:customBillingCycle,
                           admin_reason:customDraft.notes
                         },"อนุมัติ CUSTOM แล้ว · POS พร้อมรับรายการชำระ",true)}>อนุมัติและส่งยอดให้ POS</button> : null}
@@ -1194,6 +1201,7 @@ export function TenantControlCenter({ tenantId, fallbackName, fallbackStoreCode,
                             action: "prepare_paid_package",
                             package_id: packageId,
                             billing_cycle: billingCycle,
+                            ...(data.scoped_custom_billing && selectedPackage?.code === "custom" ? { expected_custom_terms_version: customTerms?.version } : {}),
                             auto_renew: changeAutoRenew,
                             admin_reason: changeReason
                           }, "สร้างรายการชำระแล้ว กรุณาไปตารางชำระแพ็กเกจเพื่อตรวจเงินเข้าและอนุมัติ", true)}>
