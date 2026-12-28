@@ -56,6 +56,17 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -x /usr/lib/postgresql/17/bin/pg_dump ]; then
+            # PGDG official, dedicated signing key; do not trust globally.
+            test "$(dpkg --print-architecture)" = amd64
+            key="$(mktemp)"
+            trap 'rm -f "$key"' EXIT
+            curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
+              https://www.postgresql.org/media/keys/ACCC4CF8.asc --output "$key"
+            fingerprint="$(gpg --batch --with-colons --show-keys "$key" | awk -F: '$1=="pub"{n++} $1=="fpr" && n==1 && !seen++{print $10} END{if(n!=1)exit 1}')"
+            test "$fingerprint" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+            sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
+            sudo install -m 0644 "$key" /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+            printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/cpi-pgdg.list >/dev/null
             sudo apt-get update -q
             sudo apt-get install -y --no-install-recommends postgresql-client-17
           fi
