@@ -87,6 +87,7 @@ type History = {
     access_locked: boolean;
   } | null;
   packages: PackagePrice[];
+  scoped_custom_payment?: { package_id: string; version: number; monthly_price: number; yearly_price: number } | null;
   current_due: {
     kind:string;status:string;payable_now:boolean;days_until_due:number|null;due_at:string|null;
     next_period_start:string|null;next_period_end:string|null;amount_due:number;amount_paid:number;outstanding:number;
@@ -280,7 +281,10 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
       json.data.packages.find((pkg) => pkg.code !== "custom" && (pkg.monthly_price ?? 0) > 0)?.id ||
       json.data.packages[0]?.id || "";
     setFirstPackageId(preferredPackageId);
-    setFirstBillingInterval(json.data.contract?.billing_interval === "yearly" ? "yearly" : "monthly");
+    const scoped = json.data.scoped_custom_payment;
+    setFirstBillingInterval(scoped?.package_id === preferredPackageId && scoped.monthly_price > 0 && scoped.yearly_price <= 0 ? "monthly" :
+      scoped?.package_id === preferredPackageId && scoped.yearly_price > 0 && scoped.monthly_price <= 0 ? "yearly" :
+      json.data.contract?.billing_interval === "yearly" ? "yearly" : "monthly");
     return json.data;
   }, [tenantId]);
 
@@ -316,9 +320,13 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
     () => history?.packages.find((pkg) => pkg.id === firstPackageId) ?? null,
     [history?.packages, firstPackageId]
   );
-  const firstExpectedAmount = firstPackage
-    ? Number(firstBillingInterval === "yearly" ? firstPackage.yearly_price ?? 0 : firstPackage.monthly_price ?? 0)
-    : 0;
+  const scopedCustom = history?.scoped_custom_payment !== undefined &&
+    (firstPackage?.code === "custom" || firstPackage?.quota_mode === "custom");
+  const scopedPrices = scopedCustom && history?.scoped_custom_payment?.package_id === firstPackage?.id
+    ? history?.scoped_custom_payment : null;
+  const firstMonthlyPrice = scopedCustom ? scopedPrices?.monthly_price ?? 0 : firstPackage?.monthly_price ?? 0;
+  const firstYearlyPrice = scopedCustom ? scopedPrices?.yearly_price ?? 0 : firstPackage?.yearly_price ?? 0;
+  const firstExpectedAmount = Number(firstBillingInterval === "yearly" ? firstYearlyPrice : firstMonthlyPrice);
   const isInternalDemo = history?.contract?.lifecycle_status === "sales_demo";
   const canCreatePaymentRequest = Boolean(history) && !isInternalDemo && openRequests.length === 0 &&
     Boolean(firstPackageId) && Number.isFinite(firstExpectedAmount) && firstExpectedAmount > 0;
@@ -562,6 +570,7 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
           action: "prepare_paid_package",
           package_id: firstPackage.id,
           billing_cycle: firstBillingInterval,
+          ...(scopedCustom ? { expected_custom_terms_version: scopedPrices?.version } : {}),
           admin_reason: firstPaymentNote.trim()
         })
       });
@@ -899,7 +908,15 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="grid gap-1 text-sm font-bold text-slate-700">
                 แพ็กเกจ
-                <select value={firstPackageId} onChange={(event) => setFirstPackageId(event.target.value)}
+                <select value={firstPackageId} onChange={(event) => {
+                  const id = event.target.value;
+                  setFirstPackageId(id);
+                  const prices = history.scoped_custom_payment;
+                  if (prices?.package_id === id) {
+                    if (prices.monthly_price > 0 && prices.yearly_price <= 0) setFirstBillingInterval("monthly");
+                    if (prices.yearly_price > 0 && prices.monthly_price <= 0) setFirstBillingInterval("yearly");
+                  }
+                }}
                   className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-normal">
                   {history.packages.map((pkg) => <option key={pkg.id} value={pkg.id}>{pkg.name} · {pkg.code}</option>)}
                 </select>
@@ -909,9 +926,9 @@ export function SubscriptionPaymentHistory({ tenantId }: { tenantId: string }) {
                 <select value={firstBillingInterval}
                   onChange={(event) => setFirstBillingInterval(event.target.value === "yearly" ? "yearly" : "monthly")}
                   className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-normal">
-                  <option value="monthly">รายเดือน</option>
-                  <option value="yearly" disabled={!firstPackage?.yearly_price || firstPackage.yearly_price <= 0}>
-                    รายปี{!firstPackage?.yearly_price || firstPackage.yearly_price <= 0 ? " · ยังไม่กำหนดราคา" : ""}
+                  <option value="monthly" disabled={scopedCustom && firstMonthlyPrice <= 0}>รายเดือน</option>
+                  <option value="yearly" disabled={firstYearlyPrice <= 0}>
+                    รายปี{firstYearlyPrice <= 0 ? " · ยังไม่กำหนดราคา" : ""}
                   </option>
                 </select>
               </label>

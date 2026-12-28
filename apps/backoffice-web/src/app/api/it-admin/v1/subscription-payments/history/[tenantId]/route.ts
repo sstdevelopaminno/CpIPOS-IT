@@ -1,5 +1,6 @@
 import { guardItAdminError, ItAdminGuardError, requireItAdmin } from "@/lib/it-admin-guard";
 import { ok } from "@/lib/http";
+import { isScopedCustomBilling, scopedCustomPrices, type ScopedCustomTerms } from "@/lib/services/it-admin/scoped-custom-billing";
 
 export const dynamic = "force-dynamic";
 
@@ -96,6 +97,15 @@ export async function GET(_request: Request, { params }: Params) {
       throw new Error("subscription_payment_history_read_failed");
     }
 
+    const scoped = isScopedCustomBilling(tenantId);
+    let scopedPrices: ReturnType<typeof scopedCustomPrices> = null;
+    if (scoped) {
+      const terms = await supabase.from("tenant_custom_package_terms")
+        .select("package_id,status,version,proposed_billing_interval,monthly_price,yearly_price,monthly_discount_percent,yearly_discount_percent")
+        .eq("tenant_id", tenantId).maybeSingle<ScopedCustomTerms>();
+      if (terms.error) throw new Error("custom_billing_terms_read_failed");
+      scopedPrices = scopedCustomPrices(terms.data);
+    }
     let billingEmail: string | null = null;
     if (store.data.primary_owner_user_id) {
       const owner = await supabase.from("users_profiles")
@@ -191,6 +201,7 @@ export async function GET(_request: Request, { params }: Params) {
         yearly_price: row.yearly_price == null ? null : numeric(row.yearly_price),
         quota_mode: row.quota_mode ?? "standard"
       })),
+      ...(scoped ? { scoped_custom_payment: scopedPrices } : {}),
       current_due: currentDueResult.data ?? null,
       cycles: (cycles.data ?? []).map((row) => ({
         ...row,
