@@ -15,7 +15,7 @@ capture, project changes, or deployment by this PR.
   supported expiry. The issuer token must be manually revoked immediately after
   use, including failure; a PAT is reusable until revocation/expiry. Never send
   a token through chat, logs, ordinary repository variables or files.
-- Verify protected manual main workflow, exact approved SHA, hosted Linux,
+- Verify protected manual main workflow, exact approved SHA, explicit owner attestations for verified scope and approved exception risk, hosted Linux,
   first run attempt, dependency checks before token use, explicit READ ONLY
   session, expiring native child identity and SET-only role, exact extension
   object membership and effective write/maintenance/reference grant matrix.
@@ -25,7 +25,7 @@ capture, project changes, or deployment by this PR.
 - Capture in a private temporary directory with bounded timeout and file size,
   no data, no migration-history schema, publications or subscriptions, and no
   external metadata. Source credentials removed before isolated restore.
-  The proof and pg_dump use separate read-only connections with the same fixed
+  Synthetic rehearsals also run the exact multi-command psql proof protocol, with inert fixture role names. The proof and pg_dump use separate read-only connections with the same fixed
   role/endpoint; the public catalog fingerprint detects selected definition
   drift, but this is not a guarantee of a common snapshot or full parity.
 - Restore in pinned, fresh network-none container; no host binds, ports, or
@@ -35,7 +35,7 @@ capture, project changes, or deployment by this PR.
   source metadata, verify no event triggers locally, preserve owners and ACLs.
   This is deliberately **not** full parity (event triggers, migration-history
   schema and publications excluded). Compare a defined public object
-  fingerprint; verify the immutable candidate in the disconnected restore
+  fingerprint with logical surviving-column ordinals rather than physical attnum gaps; verify the immutable candidate in the disconnected restore
   using only synthetic fixtures. Incompatible real constraints or missing
   metadata must fail closed; never weaken checks to obtain a green result.
 - The live invocation path is present for review, but the job is hard disabled;

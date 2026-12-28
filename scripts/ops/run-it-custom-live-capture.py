@@ -149,7 +149,7 @@ def grant_matrix_sql(plan,fixture=False):
 FINGERPRINT="""WITH entries AS (
  SELECT jsonb_build_array('rel',c.relname,c.relkind,pg_get_userbyid(c.relowner),c.relacl::text,c.relrowsecurity,c.relforcerowsecurity)::text item
  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'
- UNION ALL SELECT jsonb_build_array('column',c.relname,a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),
+ UNION ALL SELECT jsonb_build_array('column',c.relname,row_number() OVER (PARTITION BY c.oid ORDER BY a.attnum),a.attname,format_type(a.atttypid,a.atttypmod),
  a.attnotnull,a.attidentity,a.attgenerated,a.attacl::text,pg_get_expr(d.adbin,d.adrelid))::text
  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
  LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
@@ -169,11 +169,15 @@ FINGERPRINT="""WITH entries AS (
  FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND NOT t.tgisinternal)
  SELECT md5(coalesce(string_agg(item,E'\\n' ORDER BY item),'')) FROM entries"""
 
-def proof_args(plan,strict):
-    proof=plan.exception_proof_sql(strict,"native-plan").decode()
-    require(proof.endswith("ROLLBACK;\n") and proof.startswith("BEGIN READ ONLY;"),"PROOF_LAYOUT_REJECTED")
-    proof=proof.replace("BEGIN READ ONLY;","BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;",1)
-    meta=f"""SELECT json_build_object('matrix',({grant_matrix_sql(plan)}),
+def proof_args(plan,strict,mode="native-plan"):
+    require(mode in ("native-plan","fixture"),"PROOF_MODE_REJECTED")
+    parent=(strict.NATIVE_ROLES if mode=="native-plan" else strict.SYNTHETIC_ROLES)[1]
+    proof=plan.exception_proof_sql(strict,mode).decode()
+    prefix="BEGIN READ ONLY;\nSET LOCAL ROLE "+parent+";\n"
+    require(proof.endswith("ROLLBACK;\n") and proof.startswith(prefix),"PROOF_LAYOUT_REJECTED")
+    select=proof[len(prefix):-len("ROLLBACK;\n")]
+    require(select.startswith("SELECT CASE") and select.endswith("END;\n"),"PROOF_QUERY_REJECTED")
+    meta=f"""SELECT json_build_object('matrix',({grant_matrix_sql(plan,mode=="fixture")}),
  'roles',(SELECT coalesce(json_agg(rolname ORDER BY rolname),'[]'::json) FROM pg_roles
     WHERE left(rolname,3)<>'pg_' AND rolname<>'postgres'),
  'version',current_setting('server_version_num'),
@@ -185,7 +189,8 @@ def proof_args(plan,strict):
     return [PG/"psql","-XqAtw","-v","ON_ERROR_STOP=1",
       "-c","SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
       "-c","SET search_path=pg_catalog","-c","SET statement_timeout='15s'","-c","SET lock_timeout='2s'",
-      "-c",proof[:-len("ROLLBACK;\n")]+meta+"\nROLLBACK;"]
+      "-c","BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+      "-c","SET LOCAL ROLE "+parent,"-c",select,"-c",meta,"-c","ROLLBACK"]
 
 def metadata(raw):
     try:
@@ -238,14 +243,17 @@ def live_guard(fixture):
     require(e.get("GITHUB_ACTIONS")=="true" and e.get("GITHUB_REPOSITORY")==REPO
        and e.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and e.get("GITHUB_REF")=="refs/heads/main"
        and e.get("RUNNER_ENVIRONMENT")=="github-hosted" and e.get("RUNNER_OS")=="Linux"
-       and e.get("GITHUB_RUN_ATTEMPT")=="1" and e.get("CPI_IT_CUSTOM_LIVE_APPROVED")=="true",
+       and e.get("GITHUB_RUN_ATTEMPT")=="1" and e.get("CPI_IT_CUSTOM_LIVE_APPROVED")=="true"
+       and e.get("CPI_IT_CUSTOM_SCOPE_VERIFIED")=="true"
+       and e.get("CPI_IT_CUSTOM_EXCEPTION_APPROVED")=="true",
        "PROTECTED_MAIN_REQUIRED")
     sha=e.get("GITHUB_SHA","")
     require(re.fullmatch(r"[a-f0-9]{40}",sha) and e.get("CPI_IT_CUSTOM_APPROVED_SHA")==sha
        and run(["git","-C",ROOT,"rev-parse","HEAD"],"HEAD_CHECK").decode().strip()==sha,
        "APPROVED_SHA_REJECTED")
     for k in e:
-        if k in (ISSUER_SECRET,"CPI_IT_CUSTOM_LIVE_APPROVED","CPI_IT_CUSTOM_APPROVED_SHA"): continue
+        if k in (ISSUER_SECRET,"CPI_IT_CUSTOM_LIVE_APPROVED","CPI_IT_CUSTOM_APPROVED_SHA",
+                 "CPI_IT_CUSTOM_SCOPE_VERIFIED","CPI_IT_CUSTOM_EXCEPTION_APPROVED"): continue
         require(not k.startswith(fixture.NO_CREDS),"UNEXPECTED_CREDENTIAL_OR_OVERRIDE")
     for tool in ("psql","pg_dump","pg_restore"):
         version=run([PG/tool,"--version"],"PG17_CLIENT_REQUIRED").decode().strip()
@@ -364,6 +372,21 @@ def selftest(plan,strict):
         except Rejected: pass
         else: raise Rejected("MOCK_REPLAY_ACCEPTED")
     require(transport.calls==1,"MOCK_DUPLICATE_CALL")
+    class FailedTransport:
+        calls=0
+        def open(self,req,timeout):
+            self.calls+=1
+            raise TimeoutError("synthetic")
+    failed=FailedTransport();failed_issuer=Issuer(plan)
+    with patch(__name__+".opener",return_value=failed):
+        for _ in range(2):
+            try: failed_issuer.once("sbp_fc"+20*"x")
+            except Rejected: pass
+            else: raise Rejected("MOCK_FAILED_ISSUER_ACCEPTED")
+    require(failed.calls==1 and failed_issuer.used,"MOCK_FAILURE_RETRIED")
+    args=proof_args(plan,strict)
+    require(args[-2:]==["-c","ROLLBACK"] and "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" in args
+      and "SET LOCAL ROLE "+strict.NATIVE_ROLES[1] in args,"PROOF_COMMAND_SEQUENCE_REJECTED")
     require(NoRedirect().redirect_request(None,None,302,None,None,None) is None,"REDIRECT_NOT_BLOCKED")
     good=b"; header\n1; 0 0 TABLE public t postgres\n2; 0 0 EVENT TRIGGER - inert postgres\n3; 0 0 COMMENT - EVENT TRIGGER inert postgres\n"
     selected=toc_filter(good,1)
@@ -396,6 +419,17 @@ ALTER EXTENSION plpgsql ADD TABLE cpi_it_mock_net.response; ALTER EXTENSION plpg
 ALTER EXTENSION plpgsql ADD SEQUENCE cpi_it_mock_net.queue_id_seq;""","LOCAL_MATRIX_MEMBERSHIP",admin=True)
         q=("BEGIN READ ONLY; SET LOCAL ROLE "+fixture.PARENT+"; "+grant_matrix_sql(plan,True)+"; ROLLBACK;").encode()
         require(fixture.readonly_sql(name,q,"LOCAL_MATRIX").strip()==b"t","LOCAL_MATRIX_REJECTED")
+        # Run the *same psql command sequence* as the native path, under the
+        # fixture login/parent and exact inert exception set, not only a SQL snippet.
+        fixture.sql(name,b"""ALTER ROLE cpi_it_custom_capture_parent LOGIN PASSWORD NULL;
+DO $ BEGIN EXECUTE format('ALTER ROLE cpi_it_custom_capture_login VALID UNTIL %L',
+ clock_timestamp()+interval '300 seconds'); END $;""","LOCAL_PROTOCOL_ROLE","postgres",admin=True)
+        actual_args=proof_args(plan,strict,"fixture")
+        raw_meta=fixture.dex(name,["psql","-h","127.0.0.1","-U",fixture.LOGIN,"-d",fixture.DB,*actual_args[1:]],
+            "LOCAL_PSQL_PROTOCOL",synthetic_password=True)
+        parsed=metadata(raw_meta)
+        require(parsed["matrix"] is True and parsed["event_count"]==0,"LOCAL_PROTOCOL_METADATA_REJECTED")
+        print("IT_CUSTOM_NATIVE_PSQL_PROTOCOL_SIMULATION_PASS",flush=True)
         fixture.sql(name,b"GRANT UPDATE ON cpi_it_mock_cron.details TO cpi_it_custom_capture_parent;","LOCAL_MATRIX_EXTRA")
         require(fixture.readonly_sql(name,q,"LOCAL_MATRIX_NEGATIVE").strip()==b"f","LOCAL_MATRIX_EXTRA_ACCEPTED")
     print("IT_CUSTOM_REAL_EXECUTOR_MATRIX_SIMULATION_PASS",flush=True)
@@ -405,6 +439,12 @@ ALTER EXTENSION plpgsql ADD SEQUENCE cpi_it_mock_net.queue_id_seq;""","LOCAL_MAT
         fixture.prepare_db(source,source=True)
         fixture.sql(source,ddl,"SOURCE_FIXTURE_DDL")
         fixture.sql(source,fixture.CANARY,"SOURCE_CANARY")
+        # Physical attnum gaps are not preserved by logical pg_dump restore.
+        fixture.sql(source,b"""CREATE TABLE public.cpi_logical_ordinal_probe(a int, dropped int, c text);
+ALTER TABLE public.cpi_logical_ordinal_probe DROP COLUMN dropped;""","LOCAL_DROPPED_COLUMN_FIXTURE")
+        require(fixture.sql(source,b"""SELECT count(*)=1 FROM pg_attribute
+          WHERE attrelid='public.cpi_logical_ordinal_probe'::regclass AND attnum=2 AND attisdropped;""",
+          "LOCAL_DROPPED_COLUMN_PROOF").strip()==b"t","LOCAL_DROPPED_COLUMN_REJECTED")
         fixture.sql(source,b"""CREATE FUNCTION public.cpi_inert_event() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN NULL; END $$;
 CREATE EVENT TRIGGER cpi_inert_ddl_event ON ddl_command_end EXECUTE FUNCTION public.cpi_inert_event();""","LOCAL_INERT_EVENT_TRIGGER",admin=True)
         fingerprint=fixture.sql(source,("SET search_path=pg_catalog; "+FINGERPRINT+";").encode(),"SOURCE_FINGERPRINT",admin=True).strip().decode()
