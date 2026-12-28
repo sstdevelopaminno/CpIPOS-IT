@@ -50,15 +50,22 @@ def capture_budget(ttl, elapsed):
     require(budget >= MIN_CAPTURE_SECONDS, "TTL_CAPTURE_BUDGET_REJECTED")
     return budget
 
-def proof_sql(roles, schema_names):
+def proof_sql(roles, schema_names, parent_login=False):
     # The only callers are the fixed synthetic fixture and offline native plan
     # selftest. It is never sent to any remote database.
-    require((roles, schema_names) in (
-        (SYNTHETIC_ROLES, ("public", "cpi_it_canary")),
-        (NATIVE_ROLES, ("public",)),
+    require(type(parent_login) is bool and (roles, schema_names, parent_login) in (
+        (SYNTHETIC_ROLES, ("public", "cpi_it_canary"), False),
+        (SYNTHETIC_ROLES, ("public", "cpi_it_canary"), True),
+        (NATIVE_ROLES, ("public",), True),
     ), "PROOF_SCOPE_REJECTED")
     login, parent = roles
-    schemas = ", ".join("'" + name + "'" for name in schema_names)
+    # Native Supabase parent is LOGIN-capable; never use its direct login.
+    # The session identity above must be the expiring SET-only child.
+    parent_login_guard = "r.rolcanlogin" if parent_login else "NOT r.rolcanlogin"
+    # Fail on application OR operational-extension write grants. No exception
+    # is authorized. A selected dump scope does not constrain role privileges.
+    non_system = ("n.nspname NOT IN ('pg_catalog','information_schema') "
+                  "AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'")
     return f"""BEGIN READ ONLY;
 SET LOCAL ROLE {parent};
 SELECT CASE
@@ -73,7 +80,7 @@ SELECT CASE
       AND r.rolvaliduntil >= clock_timestamp() + interval '225 seconds'
       AND r.rolvaliduntil <= clock_timestamp() + interval '300 seconds')
     AND EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname=current_user
-      AND NOT r.rolcanlogin AND r.rolinherit AND r.rolbypassrls
+      AND {parent_login_guard} AND r.rolinherit AND r.rolbypassrls
       AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication))
     AND EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles u ON u.oid=m.member
       JOIN pg_roles r ON r.oid=m.roleid WHERE u.rolname=session_user AND r.rolname=current_user
@@ -87,16 +94,16 @@ SELECT CASE
         'pg_read_all_settings','pg_read_all_stats','pg_stat_scan_tables')))
     THEN 'ROLE_OR_EXPIRY_REJECTED'
   WHEN has_database_privilege(current_user,current_database(),'CREATE')
-    OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname IN ({schemas})
+    OR EXISTS (SELECT 1 FROM pg_namespace n WHERE {non_system}
       AND has_schema_privilege(current_user,n.oid,'CREATE'))
     OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname IN ({schemas}) AND c.relkind IN ('r','p','v','m','f')
+      WHERE {non_system} AND c.relkind IN ('r','p','v','m','f')
       AND (has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
         OR has_any_column_privilege(current_user,c.oid,'INSERT,UPDATE')))
     OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname IN ({schemas}) AND c.relkind='S'
+      WHERE {non_system} AND c.relkind='S'
       AND has_sequence_privilege(current_user,c.oid,'UPDATE,USAGE'))
-    THEN 'SCOPED_WRITE_GRANT_REJECTED'
+    THEN 'GLOBAL_WRITE_GRANT_REJECTED'
   ELSE 'PASS' END;
 ROLLBACK;
 """.encode()
@@ -120,13 +127,18 @@ def selftest():
     require(set(SCHEMA_ONLY_FLAGS) == {"--no-password","--schema-only","--format=custom",
             "--no-publications","--no-subscriptions","--lock-wait-timeout=2s"},
             "DUMP_FLAGS_REJECTED")
-    native = proof_sql(NATIVE_ROLES, ("public",))
+    native = proof_sql(NATIVE_ROLES, ("public",), True)
     require(b"BEGIN READ ONLY;" in native and b"ROLLBACK;" in native
             and b"cli_login_supabase_read_only_user" in native
-            and b"cpi_it_canary" not in native, "NATIVE_PLAN_REJECTED")
-    try: proof_sql(NATIVE_ROLES, ("other",))
+            and b"cpi_it_canary" not in native and b"GLOBAL_WRITE_GRANT_REJECTED" in native
+            and b"AND r.rolcanlogin AND r.rolinherit" in native,
+            "NATIVE_PLAN_REJECTED")
+    try: proof_sql(NATIVE_ROLES, ("other",), True)
     except Rejected: pass
     else: raise Rejected("PROOF_SCOPE_NEGATIVE_SELFTEST")
+    try: proof_sql(NATIVE_ROLES, ("public",), False)
+    except Rejected: pass
+    else: raise Rejected("NATIVE_PARENT_LOGIN_MISMATCH_ACCEPTED")
     print("IT_CUSTOM_PROTECTED_LOCK_AND_CONTRACT_PASS", flush=True)
 
 def rehearsal():
@@ -162,8 +174,8 @@ def rehearsal():
               EXECUTE format('ALTER ROLE cpi_it_custom_capture_login VALID UNTIL %L',
                 clock_timestamp()+interval '{seconds} seconds'); END $$;""".encode(),
                 "LOCAL_ONLY_EXPIRY_SETUP", "postgres", admin=True)
-        def expect(code, stage, query=proof):
-            actual = fixture.readonly_sql(name, query, stage).strip()
+        def expect(code, stage, query=None):
+            actual = fixture.readonly_sql(name, proof if query is None else query, stage).strip()
             require(actual == code.encode(), stage + "_REJECTED")
         ttl(300)
         expect("PASS","SYNTHETIC_ROLE_PROOF")
@@ -176,18 +188,45 @@ def rehearsal():
         fixture.sql(name,b"GRANT INSERT ON public.tenants TO cpi_it_custom_capture_parent;",
                     "LOCAL_ONLY_NEGATIVE_GRANT")
         try:
-            expect("SCOPED_WRITE_GRANT_REJECTED","SYNTHETIC_WRITE_GRANT_NEGATIVE")
+            expect("GLOBAL_WRITE_GRANT_REJECTED","SYNTHETIC_WRITE_GRANT_NEGATIVE")
         finally:
             fixture.sql(name,b"REVOKE INSERT ON public.tenants FROM cpi_it_custom_capture_parent;",
                         "LOCAL_ONLY_NEGATIVE_REVOKE")
         fixture.sql(name,b"GRANT INSERT (id) ON public.tenants TO cpi_it_custom_capture_parent;",
                     "LOCAL_ONLY_NEGATIVE_COLUMN_GRANT")
         try:
-            expect("SCOPED_WRITE_GRANT_REJECTED","SYNTHETIC_COLUMN_GRANT_NEGATIVE")
+            expect("GLOBAL_WRITE_GRANT_REJECTED","SYNTHETIC_COLUMN_GRANT_NEGATIVE")
         finally:
             fixture.sql(name,b"REVOKE INSERT (id) ON public.tenants FROM cpi_it_custom_capture_parent;",
                         "LOCAL_ONLY_NEGATIVE_COLUMN_REVOKE")
         expect("PASS","SYNTHETIC_FINAL_ROLE_PROOF")
+        # Reproduce native parent LOGIN metadata without giving it a password
+        # and without passing any credentials to the parent.
+        fixture.inspect_isolated(name)
+        fixture.sql(name,b"ALTER ROLE cpi_it_custom_capture_parent LOGIN PASSWORD NULL;",
+                    "LOCAL_ONLY_PARENT_LOGIN_SETUP", "postgres", admin=True)
+        require(fixture.sql(name,b"""SELECT rolcanlogin AND rolpassword IS NULL FROM pg_authid
+          WHERE rolname='cpi_it_custom_capture_parent';""",
+          "LOCAL_ONLY_PARENT_PASSWORD_ABSENCE", "postgres", admin=True).strip()==b"t",
+          "LOCAL_ONLY_PARENT_PASSWORD_REJECTED")
+        ttl(300)
+        expect("ROLE_OR_EXPIRY_REJECTED","SYNTHETIC_WRONG_PARENT_MODE")
+        proof = proof_sql(SYNTHETIC_ROLES, ("public","cpi_it_canary"), True)
+        expect("PASS","SYNTHETIC_NATIVE_PARENT_LOGIN_PROOF")
+        # Deliberately place a write grant OUTSIDE the selected dump schemas.
+        # Never install/enable an actual extension, scheduler, or HTTP function.
+        fixture.sql(name,b"""CREATE SCHEMA cpi_it_extra_scope;
+          CREATE TABLE cpi_it_extra_scope.probe(id int);
+          GRANT INSERT ON cpi_it_extra_scope.probe TO cpi_it_custom_capture_parent;""",
+          "LOCAL_ONLY_OUTSIDE_SCOPE_GRANT")
+        try:
+            expect("GLOBAL_WRITE_GRANT_REJECTED","SYNTHETIC_OUTSIDE_SCOPE_GRANT_NEGATIVE")
+        finally:
+            fixture.sql(name,b"""REVOKE INSERT ON cpi_it_extra_scope.probe
+              FROM cpi_it_custom_capture_parent; DROP SCHEMA cpi_it_extra_scope CASCADE;""",
+              "LOCAL_ONLY_OUTSIDE_SCOPE_CLEANUP")
+        expect("PASS","SYNTHETIC_NATIVE_GLOBAL_ROLE_RECHECK")
+        print("IT_CUSTOM_NATIVE_ROLE_AND_GLOBAL_GRANT_GUARD_PASS",flush=True)
         print("IT_CUSTOM_PROTECTED_SYNTHETIC_ROLE_PROOF_PASS",flush=True)
 
 def main():
