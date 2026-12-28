@@ -12,7 +12,7 @@ grant select on public.it_scoped_custom_billing_tenants to service_role;
 -- acquired before this VOLATILE trigger checks open notices in a fresh snapshot.
 create function public.it_scoped_custom_terms_guard()
 returns trigger language plpgsql volatile security invoker set search_path = pg_catalog, public
-as $
+as $$
 declare prior_tenant uuid;
 begin
   if TG_OP='UPDATE' then prior_tenant := old.tenant_id; end if;
@@ -25,7 +25,7 @@ begin
   ) then raise exception 'custom_payment_terms_locked_by_notice' using errcode='P0001'; end if;
   return new;
 end;
-$;
+$$;
 revoke all on function public.it_scoped_custom_terms_guard() from public, anon, authenticated;
 grant execute on function public.it_scoped_custom_terms_guard() to service_role;
 create trigger it_scoped_custom_terms_guard before insert or update on public.tenant_custom_package_terms
