@@ -101,7 +101,7 @@ export async function GET(_request: Request, { params }: Params) {
     let scopedPrices: ReturnType<typeof scopedCustomPrices> = null;
     if (scoped) {
       const terms = await supabase.from("tenant_custom_package_terms")
-        .select("package_id,status,version,proposed_billing_interval,monthly_price,yearly_price,monthly_discount_percent,yearly_discount_percent")
+        .select("package_id,status,version,approved_at,max_branches,max_devices,max_users,proposed_billing_interval,monthly_price,yearly_price,monthly_discount_percent,yearly_discount_percent")
         .eq("tenant_id", tenantId).maybeSingle<ScopedCustomTerms>();
       if (terms.error) throw new Error("custom_billing_terms_read_failed");
       scopedPrices = scopedCustomPrices(terms.data);

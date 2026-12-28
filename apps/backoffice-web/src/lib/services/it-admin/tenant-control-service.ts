@@ -8,7 +8,7 @@ import { getSalesModeSelectionError, normalizeRequestedPosSalesModes } from "@/l
 import { ensureCustomSalesModePrerequisites } from "@/lib/services/it-admin/custom-sales-mode-provisioning";
 import { ItAdminGuardError, type ItAdminContext } from "@/lib/it-admin-guard";
 import { getItQaMode } from "@/lib/server/internal-it-test-store";
-import { isScopedCustomBilling, matchesScopedVersion } from "./scoped-custom-billing";
+import { isScopedCustomBilling, matchesScopedVersion, scopedCustomPrices } from "./scoped-custom-billing";
 
 const ACTIVE_CONTRACT_STATUSES = ["trial", "active", "suspended"] as const;
 const BILLING_CYCLES = new Set(["monthly", "yearly"]);
@@ -1093,6 +1093,9 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
     const saved = await scopedWrite
       .select("tenant_id,package_id,status,proposed_billing_interval,monthly_price,yearly_price,monthly_discount_percent,yearly_discount_percent,max_branches,max_devices,max_users,retention_months,max_products,monthly_bill_limit,storage_limit_gb,feature_overrides,notes,version,approved_by,approved_at,created_at,updated_at")
       .maybeSingle<CustomTermsRow>();
+    if (scopedCustom && saved.error?.message.includes("custom_payment_terms_locked_by_notice")) {
+      throw new ItAdminGuardError("custom_payment_terms_locked_by_notice", "มีรายการชำระ CUSTOM รอดำเนินการ กรุณาจัดการรายการเดิมก่อนแก้ไขข้อเสนอ", 409);
+    }
     if (scopedCustom && (saved.error?.code === "23505" || (!saved.error && !saved.data))) throw new ItAdminGuardError("custom_draft_changed", "ข้อเสนอ CUSTOM เปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุด", 409);
     if (saved.error || !saved.data) throw new Error(`custom_terms_save_failed:${saved.error?.message ?? "missing row"}`);
 
@@ -1424,7 +1427,14 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       }
       requireScopedVersion(customTerms.data.version);
       customTermsForPayment = customTerms.data;
-      expectedAmount = customTermsAmount(customTerms.data,billingCycle);
+      if (scopedCustom) {
+        const compatible = scopedCustomPrices(customTerms.data);
+        const amount = billingCycle === "monthly" ? compatible?.monthly_price : compatible?.yearly_price;
+        if (!amount) throw new ItAdminGuardError("custom_payment_settlement_incompatible", "ข้อเสนอ CUSTOM ยังไม่พร้อมสำหรับการยืนยันชำระ กรุณาตรวจสถานะ รอบบิล ราคาและส่วนลด", 409);
+        expectedAmount = amount;
+      } else {
+        expectedAmount = customTermsAmount(customTerms.data,billingCycle);
+      }
     }
     if (!Number.isFinite(expectedAmount) || expectedAmount <= 0) {
       throw new ItAdminGuardError(

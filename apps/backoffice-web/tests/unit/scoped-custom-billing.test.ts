@@ -10,10 +10,16 @@ describe("two-tenant CUSTOM billing incident",()=>{
   });
   it("uses distinct per-tenant monthly quote prices and never falls back to zero-priced catalog",()=>{
     for(const amount of [5100,3700]) {
-      const quote={package_id:"custom",status:"approved",version:8,proposed_billing_interval:"monthly",monthly_price:amount,yearly_price:60000,monthly_discount_percent:0,yearly_discount_percent:0};
+      const quote={package_id:"custom",status:"approved",version:8,approved_at:"2026-01-01",max_branches:1,max_devices:1,max_users:1,proposed_billing_interval:"monthly",monthly_price:amount,yearly_price:60000,monthly_discount_percent:0,yearly_discount_percent:0};
       expect(scopedCustomPrices(quote)).toEqual({package_id:"custom",version:8,monthly_price:amount,yearly_price:0});
       expect(scopedCustomPrices({...quote,status:"draft"})).toBeNull();
       expect(scopedCustomPrices({...quote,status:"retired"})).toBeNull();
+      expect(scopedCustomPrices({...quote,status:"active"})).toBeNull();
+      expect(scopedCustomPrices({...quote,approved_at:null})).toBeNull();
+      expect(scopedCustomPrices({...quote,proposed_billing_interval:null})).toBeNull();
+      expect(scopedCustomPrices({...quote,monthly_discount_percent:10})).toBeNull();
+      expect(scopedCustomPrices({...quote,max_users:1000000})).toBeNull();
+      expect(scopedCustomPrices({...quote,proposed_billing_interval:"yearly"})).toEqual({package_id:"custom",version:8,monthly_price:0,yearly_price:60000});
     }
     expect(scopedCustomPrices(null)).toBeNull();
   });
