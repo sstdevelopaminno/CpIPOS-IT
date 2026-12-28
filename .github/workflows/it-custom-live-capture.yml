@@ -1,0 +1,82 @@
+name: IT CUSTOM live executor preparation
+on:
+  push:
+    branches: [ops/it-custom-live-capture-20261228]
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/it-custom-live-capture.yml'
+      - 'scripts/ops/run-it-custom-live-capture.py'
+      - 'scripts/ops/plan-it-custom-one-shot-token.py'
+      - 'scripts/ops/plan-it-custom-protected-schema.py'
+      - 'scripts/ops/rehearse-it-custom-schema.py'
+      - 'docs/it-custom-live-capture.md'
+permissions:
+  contents: read
+concurrency:
+  group: it-custom-live-capture-preparation-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  synthetic-live-executor:
+    if: github.repository == 'sstdevelopaminno/CpIPOS-IT' && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exercise real executor transport mock and archive guard
+        run: python3 -B scripts/ops/run-it-custom-live-capture.py --selftest
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: edf717bf23ce3b71fc5eb6bf23bc10ab4f8367bc
+          path: .it-custom-candidate
+          persist-credentials: false
+      - name: Rehearse exact privilege matrix and disconnected full schema restore with inert event trigger
+        run: python3 -B scripts/ops/run-it-custom-live-capture.py --synthetic
+  exact-branch-no-token-preflight:
+    if: github.repository == 'sstdevelopaminno/CpIPOS-IT' && github.event_name == 'push' && github.ref == 'refs/heads/ops/it-custom-live-capture-20261228' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check locked workflow and transport contract offline
+        run: python3 -B scripts/ops/run-it-custom-live-capture.py --selftest
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: edf717bf23ce3b71fc5eb6bf23bc10ab4f8367bc
+          path: .it-custom-candidate
+          persist-credentials: false
+      - name: Prepare PG17 clients and pinned image without Supabase credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -x /usr/lib/postgresql/17/bin/pg_dump ]; then
+            # PGDG official, dedicated signing key; do not trust globally.
+            test "$(dpkg --print-architecture)" = amd64
+            key="$(mktemp)"
+            trap 'rm -f "$key"' EXIT
+            curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
+              https://www.postgresql.org/media/keys/ACCC4CF8.asc --output "$key"
+            fingerprint="$(gpg --batch --with-colons --show-keys "$key" | awk -F: '$1=="pub"{n++} $1=="fpr" && n==1 && !seen++{print $10} END{if(n!=1)exit 1}')"
+            test "$fingerprint" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+            sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
+            sudo install -m 0644 "$key" /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+            printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/cpi-pgdg.list >/dev/null
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends postgresql-client-17
+          fi
+          docker pull supabase/postgres:17.6.1.121@sha256:69e57a409628a809e3778a4d176eb97e32d7c961131ac025b77ad094c0b2d49e
+      - name: Verify exact branch and dependency preflight without credentials
+        run: python3 -B scripts/ops/run-it-custom-live-capture.py --branch-preflight
+  protected-live-capture:
+    if: ${{ false }}
+    permissions: {}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Await separate reviewed activation and protected credential delivery
+        run: exit 1
