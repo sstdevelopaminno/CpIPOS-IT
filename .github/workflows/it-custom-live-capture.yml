@@ -1,0 +1,42 @@
+name: IT CUSTOM live executor preparation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/it-custom-live-capture.yml'
+      - 'scripts/ops/run-it-custom-live-capture.py'
+      - 'scripts/ops/plan-it-custom-one-shot-token.py'
+      - 'scripts/ops/plan-it-custom-protected-schema.py'
+      - 'scripts/ops/rehearse-it-custom-schema.py'
+      - 'docs/it-custom-live-capture.md'
+permissions:
+  contents: read
+concurrency:
+  group: it-custom-live-capture-preparation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  synthetic-live-executor:
+    if: github.repository == 'sstdevelopaminno/CpIPOS-IT' && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exercise real executor transport mock and archive guard
+        run: python3 -B scripts/ops/run-it-custom-live-capture.py --selftest
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: edf717bf23ce3b71fc5eb6bf23bc10ab4f8367bc
+          path: .it-custom-candidate
+          persist-credentials: false
+      - name: Rehearse exact privilege matrix and disconnected full schema restore with inert event trigger
+        run: python3 -B scripts/ops/run-it-custom-live-capture.py --synthetic
+  protected-live-capture:
+    if: ${{ false }}
+    permissions: {}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Await separate reviewed activation and protected credential delivery
+        run: exit 1
