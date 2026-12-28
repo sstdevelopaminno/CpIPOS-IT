@@ -15,7 +15,7 @@ create function public.fixture_touch_terms() returns trigger language plpgsql as
 create trigger fixture_touch_terms before update on public.tenant_custom_package_terms for each row execute function public.fixture_touch_terms();
 create table public.tenant_subscription_contracts(tenant_id uuid,package_id uuid,status text,created_at timestamptz default now());
 create table public.tenant_subscription_payment_requests(id uuid primary key,tenant_id uuid,requested_package_id uuid,request_type text,
- amount_reported numeric,currency text,evidence_url text,status text,metadata jsonb,reviewed_at timestamptz,reviewed_by uuid,review_note text,updated_at timestamptz);
+ amount_reported numeric,currency text NOT NULL DEFAULT 'THB',evidence_url text,status text,metadata jsonb,reviewed_at timestamptz,reviewed_by uuid,review_note text,updated_at timestamptz);
 create unique index fixture_open_request on public.tenant_subscription_payment_requests(tenant_id) where status in ('pending','under_review');
 create table public.tenant_subscription_settlements(payment_request_id uuid);
 create table public.tenant_data_lifecycle(tenant_id uuid primary key,metadata jsonb,updated_at timestamptz);
@@ -340,7 +340,7 @@ BEGIN
   IF a->>'status'<>'pending' OR (a->>'amount_due')::numeric IS DISTINCT FROM 5100::numeric
     OR b->>'status'<>'pending' OR (b->>'amount_due')::numeric IS DISTINCT FROM 3800::numeric
     OR a->>'self_service_payment_allowed'<>'false' OR x->>'status'<>'not_payable'
-  THEN RAISE EXCEPTION 'approved notice checkout or third tenant regression'; END IF;
+  THEN RAISE EXCEPTION 'approved notice checkout or third tenant regression: % / % / %', a,b,x; END IF;
   IF (public.settle_subscription_payment('cccccccc-cccc-4ccc-8ccc-cccccccccccc',
       'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','fixture',now(),5100)->>1)::boolean IS DISTINCT FROM true
   THEN RAISE EXCEPTION 'first paid contract did not preserve Auto'; END IF;
