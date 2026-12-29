@@ -16,6 +16,7 @@ vi.mock("@/lib/it-admin-guard", () => {
     ItAdminGuardError,
     requireItAdmin: fixture.requireAdmin,
     parseTenantParam: (value: string) => value,
+    assertItSupportAction: vi.fn(),
     guardItAdminError: (error: ItAdminGuardError) => Response.json({ error: { code: error.code, message: error.message }, data: null }, { status: error.status || 500 }),
   };
 });
@@ -23,6 +24,7 @@ vi.mock("@/lib/audit-log", () => ({ appendAuditLog: fixture.appendAudit }));
 vi.mock("@/lib/server/rate-limit", () => ({ enforceRateLimit: fixture.rate }));
 
 import { PATCH, POST } from "@/app/api/it-admin/v1/tenants/[tenantId]/primary-owner/route";
+import { PATCH as PATCH_PLATFORM_USER } from "@/app/api/it-admin/v1/platform-users/route";
 
 type Row = Record<string, unknown>;
 let tables: Record<string, Row[]>;
@@ -120,5 +122,39 @@ describe("owner credential endpoint (in-memory only)", () => {
     const old = new Request("https://example.invalid/api/test", { method: "POST", body: JSON.stringify({ owner_pin: "8642" }) });
     expect((await POST(old, params())).status).toBe(409);
     expect(fixture.mutations).toEqual([]);
+  });
+});
+
+describe("platform-user password reset preserves single-store additional Owner access", () => {
+  const additionalOwner = "8a000000-0000-4000-8000-000000000005";
+  function credentialRequest(userId: string) {
+    return new Request("https://example.invalid/platform-users", { method: "PATCH", body: JSON.stringify({
+      action: "reset_login_password", user_id: userId, password: "fixture-only-password", confirm_password: "fixture-only-password"
+    }) });
+  }
+  function addSecondaryOwner() {
+    tables.users_profiles.push({ id: additionalOwner, email: "secondary@example.invalid", full_name: "Fixture Secondary Owner", platform_role: "tenant_user", is_active: true, archived_at: null });
+    tables.user_branch_roles.push({ user_id: additionalOwner, tenant_id: TENANT, role: "owner" });
+    const user = { id: additionalOwner, email: "secondary@example.invalid", app_metadata: { platform_role: "tenant_user" } };
+    fixture.authGet.mockResolvedValue({ data: { user }, error: null });
+    fixture.authUpdate.mockResolvedValue({ data: { user }, error: null });
+  }
+  it("allows credential-only reset for an additional Owner, not the canonical Owner", async () => {
+    addSecondaryOwner();
+    expect((await PATCH_PLATFORM_USER(credentialRequest(OWNER))).status).toBe(409);
+    expect(fixture.authUpdate).not.toHaveBeenCalled();
+    const response = await PATCH_PLATFORM_USER(credentialRequest(additionalOwner));
+    expect(response.status).toBe(200);
+    expect(fixture.authUpdate).toHaveBeenCalledExactlyOnceWith(additionalOwner, { password: "fixture-only-password" });
+    expect(fixture.mutations).toEqual([]);
+  });
+  it("refuses a shared Owner or an undefined canonical reference", async () => {
+    addSecondaryOwner();
+    tables.user_branch_roles.push({ user_id: additionalOwner, tenant_id: OTHER, role: "owner" });
+    expect((await PATCH_PLATFORM_USER(credentialRequest(additionalOwner))).status).toBe(409);
+    tables.user_branch_roles.pop();
+    tables.tenants[0].primary_owner_user_id = null;
+    expect((await PATCH_PLATFORM_USER(credentialRequest(additionalOwner))).status).toBe(409);
+    expect(fixture.authUpdate).not.toHaveBeenCalled();
   });
 });

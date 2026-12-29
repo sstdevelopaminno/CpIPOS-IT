@@ -498,11 +498,21 @@ export async function PATCH(request: Request) {
           targetProfile.data?.is_active !== true || targetProfile.data?.archived_at !== null || targetProfile.data?.platform_role !== "tenant_user") {
         return fail("credential_target_unconfirmed", "ไม่สามารถยืนยันบัญชีผู้ใช้สำหรับเปลี่ยนรหัสได้", 409);
       }
-      if (primaryOwners.count > 0 || memberships.data?.some(row => row.role === "owner")) {
-        return fail("primary_owner_credential_menu_required", "กรุณาเปลี่ยนรหัสเจ้าของร้านจากเมนูร้านค้า เพื่อยืนยันร้านและ Owner โดยตรง", 409);
+      if (primaryOwners.count > 0) {
+        return fail("primary_owner_credential_menu_required", "กรุณาเปลี่ยนรหัส Owner คนแรกจากเมนูร้านค้า เพื่อยืนยันร้านและ Owner โดยตรง", 409);
       }
       if (new Set((memberships.data ?? []).map(row => row.tenant_id)).size > 1) {
         return fail("credential_shared_identity", "บัญชีเชื่อมโยงหลายร้าน จึงไม่เปลี่ยนรหัสจากเมนูนี้", 409);
+      }
+      // A non-primary Owner within one store retains the existing IT password-reset flow.
+      // If a store has no canonical first Owner, fail closed rather than bypassing protection.
+      const ownerMembership = memberships.data?.find(row => row.role === "owner");
+      if (ownerMembership) {
+        const canonical = await context.supabase.from("tenants").select("primary_owner_user_id")
+          .eq("id", ownerMembership.tenant_id).maybeSingle();
+        if (canonical.error || !canonical.data?.primary_owner_user_id || canonical.data.primary_owner_user_id === userId) {
+          return fail("owner_reference_unconfirmed", "ไม่สามารถยืนยัน Owner คนแรกของร้านได้ กรุณาตรวจข้อมูลเจ้าของร้านก่อน", 409);
+        }
       }
       const auth = context.supabase.auth.admin;
       const currentAuth = await auth.getUserById(userId);
