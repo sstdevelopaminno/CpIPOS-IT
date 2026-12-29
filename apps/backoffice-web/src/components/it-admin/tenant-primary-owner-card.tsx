@@ -173,7 +173,10 @@ export function TenantPrimaryOwnerCard({ tenantId }: { tenantId: string }) {
 
   const saveCredential = async () => {
     if (!owner || !pinCanSave) return;
-    const confirmed = await confirmAction(isLoginPassword ? "update_owner_login_password" : "update_owner_pin", owner.full_name || "USER เจ้าของร้าน");
+    const ownerLabel = owner.full_name || "USER เจ้าของร้าน";
+    const confirmed = isLoginPassword
+      ? await confirmAction("update_owner_login_password", ownerLabel)
+      : await confirmAction("update_owner_pin", ownerLabel);
     if (!confirmed) return;
     setPinSaving(true);
     setPinError(null);
