@@ -1,6 +1,7 @@
 import { readBoundedJson } from "@/lib/server/limited-json";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
+import { matchesPersistedFields } from "@/lib/services/it-admin/verified-mutation";
 import { guardItAdminError, parseTenantParam, requireItAdmin } from "@/lib/it-admin-guard";
 import { CRM_MENU_CATALOG, isValidCrmMenuKey } from "@/lib/crm-menu-policy";
 import { enforceRateLimit } from "@/lib/server/rate-limit";
@@ -48,8 +49,10 @@ export async function PATCH(request:Request,context:{params:Promise<{tenantId:st
     const next=await admin.supabase.from("tenant_pos_menu_policies")
       .upsert({tenant_id:tenantId,menu_key:key,is_enabled:body.is_enabled,updated_by:admin.auth.userId,
         updated_at:new Date().toISOString()},{onConflict:"tenant_id,menu_key"})
-      .select("menu_key,is_enabled,updated_at").single();
-    if(next.error||!next.data)throw next.error??new Error("crm_menu_policy_write_failed");
+      .select("tenant_id,menu_key,is_enabled,updated_at").single();
+    if(next.error)throw next.error;
+    if(!matchesPersistedFields(next.data,{tenant_id:tenantId,menu_key:key,is_enabled:body.is_enabled}))
+      return fail("crm_menu_policy_readback_failed","สถานะเมนู CRM ที่บันทึกไม่ตรงกับฐานข้อมูล",409);
     await appendAuditLog({
       tenantId,actorUserId:admin.auth.userId,actorRole:"it_admin",
       action:"it_tenant_crm_menu_policy_changed",targetTable:"tenant_pos_menu_policies",
@@ -58,7 +61,7 @@ export async function PATCH(request:Request,context:{params:Promise<{tenantId:st
       metadata:{menu_key:key,system:"customer_portal_crm"},
       ipAddress:admin.requestMeta.ipAddress??undefined,userAgent:admin.requestMeta.userAgent??undefined
     });
-    const response=ok({tenant_id:tenantId,...next.data});
+    const response=ok(next.data);
     response.headers.set("cache-control","private, no-store");
     return response;
   }catch(error){return guardItAdminError(error);}

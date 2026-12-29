@@ -78,6 +78,13 @@ const actionCopy: Record<string, Copy> = {
     confirmLabel: "ยืนยันบันทึก Owner",
     tone: "info"
   },
+  update_owner_login_password: {
+    eyebrow: "OWNER EMAIL LOGIN",
+    title: "ยืนยันการเปลี่ยนรหัส Login ด้วยอีเมล",
+    description: "รหัสเดิมจะใช้เข้าสู่ระบบครั้งถัดไปไม่ได้ การเปลี่ยนนี้ไม่แก้ไข PIN หรือสิทธิ์ POS และอาจมีผลต่อเซสชัน Auth ของบัญชีนี้",
+    confirmLabel: "ยืนยันเปลี่ยนรหัส Login",
+    tone: "warning"
+  },
   update_owner_pin: {
     eyebrow: "OWNER PIN",
     title: "ยืนยันการบันทึกรหัสเจ้าของร้าน",

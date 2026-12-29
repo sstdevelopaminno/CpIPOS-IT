@@ -23,7 +23,8 @@ type PrimaryOwner = {
 };
 
 type OwnerResponse = { primary_owner: PrimaryOwner | null };
-type OwnerEditorMenu = "employee" | "profile" | "pin";
+type OwnerEditorMenu = "employee" | "profile" | "pin" | "login_password";
+type CredentialResponse = { credential_kind: "pin" | "login_password"; verified: boolean; owner_user_id: string };
 
 async function parse<T>(response: Response): Promise<T> {
   const body = (await response.json().catch(() => null)) as ApiEnvelope<T> | null;
@@ -51,6 +52,7 @@ export function TenantPrimaryOwnerCard({ tenantId }: { tenantId: string }) {
   const [editorOpen, setEditorOpen] = useState(false);
   const [activeMenu, setActiveMenu] = useState<OwnerEditorMenu>("employee");
   const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [credentialKind, setCredentialKind] = useState<"pin" | "login_password">("pin");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [pinSaving, setPinSaving] = useState(false);
@@ -135,7 +137,10 @@ export function TenantPrimaryOwnerCard({ tenantId }: { tenantId: string }) {
     clearPinDraft();
   };
 
-  const pinIsValid = /^\d{4,6}$/.test(ownerPin);
+  const isLoginPassword = credentialKind === "login_password";
+  const pinIsValid = isLoginPassword
+    ? ownerPin.length >= 8 && new TextEncoder().encode(ownerPin).length <= 72 && Boolean(ownerPin.trim()) && !/[\u0000-\u001f\u007f]/.test(ownerPin)
+    : /^\d{4,6}$/.test(ownerPin);
   const pinMatches = ownerPin === confirmPin;
   const pinCanSave = pinIsValid && pinMatches;
   const employeeCode = draft.employee_code.trim().toUpperCase().replace(/\s+/g, "");
@@ -154,7 +159,7 @@ export function TenantPrimaryOwnerCard({ tenantId }: { tenantId: string }) {
         method: "POST",
         credentials: "include",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...draft, employee_code: employeeCode })
+        body: JSON.stringify({ ...draft, employee_code: employeeCode, expected_owner_id: owner?.user_id })
       });
       const payload = await parse<OwnerResponse>(response);
       applyOwner(payload.primary_owner);
@@ -166,33 +171,32 @@ export function TenantPrimaryOwnerCard({ tenantId }: { tenantId: string }) {
     }
   };
 
-  const savePin = async () => {
+  const saveCredential = async () => {
     if (!owner || !pinCanSave) return;
-    const confirmed = await confirmAction("update_owner_pin", owner.full_name || "USER เจ้าของร้าน");
+    const ownerLabel = owner.full_name || "USER เจ้าของร้าน";
+    const confirmed = isLoginPassword
+      ? await confirmAction("update_owner_login_password", ownerLabel)
+      : await confirmAction("update_owner_pin", ownerLabel);
     if (!confirmed) return;
     setPinSaving(true);
     setPinError(null);
     try {
       const response = await fetch(`/api/it-admin/v1/tenants/${tenantId}/primary-owner`, {
-        method: "POST",
+        method: "PATCH",
         credentials: "include",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          full_name: owner.full_name,
-          email: owner.email,
-          phone: owner.phone,
-          employee_code: owner.employee_code,
-          owner_pin: ownerPin
-        })
+        body: JSON.stringify({ kind: credentialKind, expected_owner_id: owner.user_id, secret: ownerPin, confirm_secret: confirmPin })
       });
-      const payload = await parse<OwnerResponse>(response);
-      const wasConfigured = owner.pin_configured;
-      setOwner(payload.primary_owner);
+      const receipt = await parse<CredentialResponse>(response);
+      if (receipt.verified !== true || receipt.credential_kind !== credentialKind || receipt.owner_user_id !== owner.user_id) {
+        throw new Error("ระบบยังไม่ยืนยันการบันทึกรหัส กรุณาตรวจสถานะอีกครั้ง");
+      }
       setPinModalOpen(false);
       clearPinDraft();
-      setSuccess(wasConfigured ? "เปลี่ยนรหัส Owner/PIN เรียบร้อยแล้ว" : "ตั้งรหัส Owner/PIN เรียบร้อยแล้ว");
+      await load();
+      setSuccess(isLoginPassword ? "Supabase Auth ยืนยันการเปลี่ยนรหัส Login แล้ว (ไม่เปลี่ยน PIN หรือสิทธิ์ POS)" : "ตรวจยืนยัน Owner PIN ใหม่จากฐานข้อมูลแล้ว");
     } catch (saveError) {
-      setPinError(saveError instanceof Error ? saveError.message : "บันทึกรหัส Owner ไม่สำเร็จ");
+      setPinError(saveError instanceof Error ? saveError.message : "บันทึกรหัสไม่สำเร็จ");
     } finally {
       setPinSaving(false);
     }
@@ -250,7 +254,11 @@ export function TenantPrimaryOwnerCard({ tenantId }: { tenantId: string }) {
             </button>
             <button type="button" role="tab" aria-selected={activeMenu === "pin"} className={`${styles.menuButton} ${activeMenu === "pin" ? styles.menuButtonActive : ""}`} onClick={() => setActiveMenu("pin")}>
               <span className={styles.menuButtonIcon}>PIN</span>
-              <span className={styles.menuButtonText}><strong>รหัสเจ้าของร้าน</strong><small>Owner PIN security</small></span>
+              <span className={styles.menuButtonText}><strong>Owner PIN หน้าร้าน</strong><small>ยืนยันตัวตน / สิทธิ์ POS</small></span>
+            </button>
+            <button type="button" role="tab" aria-selected={activeMenu === "login_password"} className={`${styles.menuButton} ${activeMenu === "login_password" ? styles.menuButtonActive : ""}`} onClick={() => setActiveMenu("login_password")}>
+              <span className={styles.menuButtonIcon}>PW</span>
+              <span className={styles.menuButtonText}><strong>รหัสผ่าน Login ด้วยอีเมล</strong><small>Supabase Auth</small></span>
             </button>
           </div>
           <div key={activeMenu} className={styles.menuPanel} role="tabpanel">
@@ -300,10 +308,21 @@ export function TenantPrimaryOwnerCard({ tenantId }: { tenantId: string }) {
               </div>
               <div className={styles.securityActions}>
                 <span className={owner.pin_configured ? styles.pinReadyBadge : styles.pinMissingBadge}>{owner.pin_configured ? "ตั้งค่าแล้ว" : "ต้องตั้งค่า"}</span>
-                <button type="button" onClick={() => { setError(null); setSuccess(null); clearPinDraft(); setPinModalOpen(true); }}>{owner.pin_configured ? "เปลี่ยนรหัส" : "ตั้งรหัส"}</button>
+                <button type="button" onClick={() => { setError(null); setSuccess(null); clearPinDraft(); setCredentialKind("pin"); setPinModalOpen(true); }}>{owner.pin_configured ? "เปลี่ยนรหัส" : "ตั้งรหัส"}</button>
               </div>
             </div>
           </section>
+            ) : null}
+            {activeMenu === "login_password" ? (
+              <section className={`${styles.editorSection} ${styles.securitySection}`}>
+                <div className={styles.securityHeader}>
+                  <div><span>EMAIL LOGIN SECURITY</span><h4>เปลี่ยนรหัสผ่าน Login ด้วยอีเมล</h4>
+                    <p>บัญชี: {owner.email || "ยังไม่มีอีเมล"} — เปลี่ยนเฉพาะรหัสผ่าน Auth ไม่เปลี่ยน Owner PIN, รหัสพนักงาน หรือสิทธิ์สาขา</p></div>
+                  <div className={styles.securityActions}>
+                    <button type="button" disabled={!owner.is_active || !owner.email} onClick={() => { setError(null); setSuccess(null); clearPinDraft(); setCredentialKind("login_password"); setPinModalOpen(true); }}>กำหนดรหัส Login ใหม่</button>
+                  </div>
+                </div>
+              </section>
             ) : null}
           </div>
 
@@ -312,7 +331,7 @@ export function TenantPrimaryOwnerCard({ tenantId }: { tenantId: string }) {
 
         <footer className={styles.modalFooter}>
           <button type="button" className={styles.cancelButton} onClick={closeEditor} disabled={saving || pinSaving}>ยกเลิก</button>
-          <button type="button" className={styles.saveButton} onClick={() => void saveProfile()} disabled={saving || pinSaving || !profileCanSave}>{saving ? "กำลังบันทึก…" : "บันทึก Owner / POS Login"}</button>
+          {(activeMenu === "employee" || activeMenu === "profile") ? <button type="button" className={styles.saveButton} onClick={() => void saveProfile()} disabled={saving || pinSaving || !profileCanSave}>{saving ? "กำลังบันทึก…" : "บันทึก Owner / POS Login"}</button> : null}
         </footer>
       </section>
     </div>,
@@ -324,9 +343,9 @@ export function TenantPrimaryOwnerCard({ tenantId }: { tenantId: string }) {
       <section className={styles.pinModal} role="dialog" aria-modal="true" aria-labelledby="owner-pin-dialog-title">
         <header className={styles.pinModalHeader}>
           <div>
-            <span>OWNER PIN SECURITY</span>
-            <h3 id="owner-pin-dialog-title">{owner.pin_configured ? "เปลี่ยนรหัส Owner/PIN" : "ตั้งรหัส Owner/PIN"}</h3>
-            <p>หลังบันทึก POS จะใช้ PIN ใหม่นี้ในการยืนยัน Owner/Manager ของ USER คนนี้</p>
+            <span>{isLoginPassword ? "EMAIL LOGIN SECURITY" : "OWNER PIN SECURITY"}</span>
+            <h3 id="owner-pin-dialog-title">{isLoginPassword ? "เปลี่ยนรหัสผ่าน Login" : owner.pin_configured ? "เปลี่ยนรหัส Owner/PIN" : "ตั้งรหัส Owner/PIN"}</h3>
+            <p>{isLoginPassword ? "เปลี่ยนรหัสของบัญชีอีเมลนี้เท่านั้น ไม่ได้เปลี่ยน PIN หน้าร้าน" : "หลังบันทึก POS จะใช้ PIN ใหม่นี้ในการยืนยัน Owner/Manager ของ USER คนนี้"}</p>
           </div>
           <button type="button" className={styles.closeButton} onClick={closePinModal} disabled={pinSaving} aria-label="ปิด">×</button>
         </header>
@@ -334,26 +353,26 @@ export function TenantPrimaryOwnerCard({ tenantId }: { tenantId: string }) {
         <div className={styles.pinModalBody}>
           {pinError ? <div className={styles.errorBanner}><strong>บันทึกรหัสไม่สำเร็จ</strong><span>{pinError}</span></div> : null}
           <div className={styles.pinGuide}>
-            <strong>{owner.pin_configured ? "กำหนดรหัสใหม่" : "กำหนดรหัสเริ่มต้น"}</strong>
-            <span>ใช้ตัวเลข 4–6 หลัก ระบบเก็บเฉพาะ bcrypt hash และจะไม่แสดงรหัสเดิมกลับมา</span>
+            <strong>{isLoginPassword ? "กำหนดรหัส Login ใหม่" : owner.pin_configured ? "กำหนดรหัสใหม่" : "กำหนดรหัสเริ่มต้น"}</strong>
+            <span>{isLoginPassword ? "อย่างน้อย 8 ตัว ไม่เกิน 72 ไบต์ ระบบจะไม่แสดงรหัสเดิม" : "ใช้ตัวเลข 4–6 หลัก ระบบเก็บเฉพาะ bcrypt hash และจะไม่แสดงรหัสเดิมกลับมา"}</span>
           </div>
           <div className={styles.pinGrid}>
             <label>
-              <span>รหัส Owner ใหม่</span>
+              <span>{isLoginPassword ? "รหัสผ่าน Login ใหม่" : "Owner PIN ใหม่"}</span>
               <div className={styles.passwordField}>
-                <input type={showPin ? "text" : "password"} inputMode="numeric" autoComplete="new-password" maxLength={6} value={ownerPin} onChange={(event) => setOwnerPin(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="4–6 หลัก" autoFocus />
+                <input type={showPin ? "text" : "password"} inputMode={isLoginPassword ? "text" : "numeric"} autoComplete="new-password" maxLength={isLoginPassword ? 72 : 6} value={ownerPin} onChange={(event) => setOwnerPin(isLoginPassword ? event.target.value : event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder={isLoginPassword ? "รหัสใหม่" : "4–6 หลัก"} autoFocus />
                 <button type="button" onClick={() => setShowPin((value) => !value)}>{showPin ? "ซ่อน" : "แสดง"}</button>
               </div>
             </label>
-            <label><span>ยืนยันรหัส Owner</span><input type={showPin ? "text" : "password"} inputMode="numeric" autoComplete="new-password" maxLength={6} value={confirmPin} onChange={(event) => setConfirmPin(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="กรอกรหัสซ้ำ" /></label>
+            <label><span>ยืนยันรหัสใหม่</span><input type={showPin ? "text" : "password"} inputMode={isLoginPassword ? "text" : "numeric"} autoComplete="new-password" maxLength={isLoginPassword ? 72 : 6} value={confirmPin} onChange={(event) => setConfirmPin(isLoginPassword ? event.target.value : event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="กรอกรหัสซ้ำ" /></label>
           </div>
-          {ownerPin && !pinIsValid ? <div className={styles.pinValidation}>รหัสต้องเป็นตัวเลข 4–6 หลัก</div> : null}
+          {ownerPin && !pinIsValid ? <div className={styles.pinValidation}>{isLoginPassword ? "รหัส Login ต้องมีอย่างน้อย 8 ตัว และไม่เกิน 72 ไบต์" : "รหัสต้องเป็นตัวเลข 4–6 หลัก"}</div> : null}
           {confirmPin && !pinMatches ? <div className={styles.pinValidation}>รหัสยืนยันไม่ตรงกัน</div> : null}
         </div>
 
         <footer className={styles.pinModalFooter}>
           <button type="button" className={styles.cancelButton} onClick={closePinModal} disabled={pinSaving}>ยกเลิก</button>
-          <button type="button" className={styles.saveButton} onClick={() => void savePin()} disabled={pinSaving || !pinCanSave}>{pinSaving ? "กำลังบันทึกรหัส…" : "บันทึกรหัส Owner"}</button>
+          <button type="button" className={styles.saveButton} onClick={() => void saveCredential()} disabled={pinSaving || !pinCanSave}>{pinSaving ? "กำลังตรวจยืนยันการบันทึก…" : isLoginPassword ? "บันทึกรหัส Login" : "บันทึก Owner PIN"}</button>
         </footer>
       </section>
     </div>,
@@ -363,7 +382,7 @@ export function TenantPrimaryOwnerCard({ tenantId }: { tenantId: string }) {
   return (
     <>
       {owner ? (
-        <button type="button" className={styles.compactCard} data-primary-owner-card onClick={() => { setError(null); setSuccess(null); clearPinDraft(); setActiveMenu("employee"); setEditorOpen(true); }}>
+        <button type="button" className={styles.compactCard} data-primary-owner-card onClick={() => { setError(null); setSuccess(null); clearPinDraft(); setActiveMenu("employee"); setEditorOpen(true); void load(); }}>
           <div className={styles.cardTop}>
             <div className={styles.ownerAvatar}>{initials(owner.full_name || "Owner")}</div>
             <div className={styles.summaryBadges}>

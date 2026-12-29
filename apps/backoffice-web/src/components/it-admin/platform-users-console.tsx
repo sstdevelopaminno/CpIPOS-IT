@@ -136,6 +136,7 @@ export function PlatformUsersConsole() {
   const [modalMode, setModalMode] = useState<ModalMode | null>(null);
   const [selected, setSelected] = useState<UserRow | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
+  const [confirmLoginPassword, setConfirmLoginPassword] = useState("");
   const [confirm, setConfirm] = useState<{ title: string; message: string; action: () => Promise<void> } | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
 
@@ -178,12 +179,14 @@ export function PlatformUsersConsole() {
   const openCreate = () => {
     setSelected(null);
     setForm(emptyForm);
+    setConfirmLoginPassword("");
     setModalMode("create");
   };
 
   const openUser = (user: UserRow, mode: ModalMode = "view") => {
     setSelected(user);
     setForm(formFromUser(user));
+    setConfirmLoginPassword("");
     setModalMode(mode);
   };
 
@@ -191,22 +194,35 @@ export function PlatformUsersConsole() {
     setModalMode(null);
     setSelected(null);
     setForm(emptyForm);
+    setConfirmLoginPassword("");
   };
 
   const submitForm = async () => {
     setSaving(true);
     try {
       const isCreate = modalMode === "create";
+      const credentialOnly = !isCreate && Boolean(form.password);
+      if (credentialOnly) {
+        if (!selected || form.password !== confirmLoginPassword) throw new Error("กรุณายืนยันรหัส Login ใหม่ให้ตรงกัน");
+        const original = formFromUser(selected);
+        const unchanged = Object.keys(original).every(key => key === "password" || form[key as keyof FormState] === original[key as keyof FormState]);
+        if (!unchanged) throw new Error("กรุณาบันทึกข้อมูลหรือสิทธิ์ก่อน แล้วเปลี่ยนรหัส Login แยกต่างหาก");
+      }
       const response = await fetch("/api/it-admin/v1/platform-users", {
         method: isCreate ? "POST" : "PATCH",
         credentials: "include",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(form)
+        body: JSON.stringify(credentialOnly ? { action: "reset_login_password", user_id: form.user_id, password: form.password, confirm_password: confirmLoginPassword } : form)
       });
-      const body = (await response.json().catch(() => null)) as { data?: { temporary_password?: string | null; auth_sync?: { ok?: boolean; message?: string } }; error?: { message?: string } } | null;
-      if (!response.ok) throw new Error(body?.error?.message ?? `Save failed (${response.status}).`);
+      const body = (await response.json().catch(() => null)) as { data?: { temporary_password?: string | null; auth_sync?: { ok?: boolean; message?: string }; credential_verified?: boolean }; error?: { message?: string } } | null;
+      if (!response.ok || !body?.data) throw new Error(body?.error?.message ?? `Save failed (${response.status}).`);
+      if (credentialOnly && (body.data.credential_verified !== true || body.data.auth_sync?.ok !== true)) throw new Error("Supabase Auth ยังไม่ยืนยันการบันทึกรหัส Login");
       closeModal();
-      setNotice({ tone: body?.data?.auth_sync?.ok === false ? "warning" : "success", title: isCreate ? "เพิ่มผู้ใช้สำเร็จ" : "บันทึกผู้ใช้สำเร็จ", message: body?.data?.auth_sync?.message ?? "ข้อมูลผู้ใช้ บทบาท และสิทธิ์ถูกบันทึกแล้ว", secret: body?.data?.temporary_password ?? null });
+      const authIncomplete = body.data.auth_sync?.ok === false;
+      setNotice({ tone: authIncomplete ? "warning" : "success",
+        title: authIncomplete ? "บันทึกบางส่วน — Auth ยังไม่สำเร็จ" : isCreate ? "เพิ่มผู้ใช้สำเร็จ" : credentialOnly ? "เปลี่ยนรหัส Login สำเร็จ" : "บันทึกผู้ใช้สำเร็จ",
+        message: body.data.auth_sync?.message ?? (credentialOnly ? "Supabase Auth ยืนยันการเปลี่ยนรหัสแล้ว โดยไม่แก้ไขสิทธิ์ผู้ใช้" : "ข้อมูลผู้ใช้ บทบาท และสิทธิ์ถูกบันทึกแล้ว"),
+        secret: body.data.temporary_password ?? null });
       await load();
     } catch (saveError) {
       setNotice({ tone: "danger", title: "บันทึกไม่สำเร็จ", message: saveError instanceof Error ? saveError.message : "เกิดข้อผิดพลาด" });
@@ -325,8 +341,9 @@ export function PlatformUsersConsole() {
             <label>รหัสพนักงาน POS<input value={form.employee_code} onChange={(event) => setForm({ ...form, employee_code: event.target.value.toUpperCase() })} /></label>
             <label>ตำแหน่ง<input value={form.position_title} onChange={(event) => setForm({ ...form, position_title: event.target.value })} /></label>
             <label>Permission Role<input value={form.permission_role} onChange={(event) => setForm({ ...form, permission_role: event.target.value })} /></label>
-            <label>รหัสผ่าน Login ใหม่<input value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} placeholder="ว่างไว้ถ้าไม่เปลี่ยน" /></label>
-            <label>PIN หน้าร้านใหม่<input value={form.pos_pin} onChange={(event) => setForm({ ...form, pos_pin: event.target.value.replace(/\D/g, "") })} placeholder="4-8 หลัก" /></label>
+            <label>รหัสผ่าน Login ใหม่<input type="password" autoComplete="new-password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} placeholder="ว่างไว้ถ้าไม่เปลี่ยน" />{modalMode === "edit" ? <small>เปลี่ยนรหัสแยกจากการบันทึกโปรไฟล์หรือสิทธิ์; สำหรับ Owner แรกให้ใช้เมนูร้านค้า</small> : null}</label>
+            {modalMode === "edit" && form.password ? <label>ยืนยันรหัส Login ใหม่<input type="password" autoComplete="new-password" value={confirmLoginPassword} onChange={(event) => setConfirmLoginPassword(event.target.value)} /></label> : null}
+            <label>PIN หน้าร้านใหม่<input type="password" autoComplete="new-password" inputMode="numeric" value={form.pos_pin} onChange={(event) => setForm({ ...form, pos_pin: event.target.value.replace(/\D/g, "") })} placeholder="4-8 หลัก" /></label>
             <label className={styles.fullField}>เหตุผล / หมายเหตุ<input value={form.reason} onChange={(event) => setForm({ ...form, reason: event.target.value })} /></label>
           </div>
         )}

@@ -3,6 +3,10 @@ import bcrypt from "bcryptjs";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
 import { assertItSupportAction, guardItAdminError, ItAdminGuardError, requireItAdmin } from "@/lib/it-admin-guard";
+import { readBoundedJson } from "@/lib/server/limited-json";
+import { enforceRateLimit } from "@/lib/server/rate-limit";
+import { OwnerCredentialError, parseOwnerCredential, persistOwnerLoginPassword } from "@/lib/services/it-admin/owner-credential-service";
+import { matchesPersistedFields } from "@/lib/services/it-admin/verified-mutation";
 
 export const dynamic = "force-dynamic";
 
@@ -99,7 +103,7 @@ async function loadLookups(supabase: any) {
 
 async function syncAuthUser(admin: any, userId: string, patch: { email?: string; password?: string; platformRole?: PlatformRole; isActive?: boolean; fullName?: string }) {
   const current = await admin.getUserById(userId);
-  if (current.error || !current.data.user) {
+  if (current.error || current.data?.user?.id !== userId) {
     return {
       ok: false,
       code: "auth_user_missing",
@@ -119,8 +123,8 @@ async function syncAuthUser(admin: any, userId: string, patch: { email?: string;
   if (typeof patch.isActive === "boolean") authPatch.ban_duration = patch.isActive ? "none" : "876000h";
   if (!Object.keys(authPatch).length) return { ok: true as const };
   const updated = await admin.updateUserById(userId, authPatch as never);
-  if (updated.error) {
-    throw new ItAdminGuardError("auth_user_update_failed", updated.error.message || "Unable to update authentication user.", 409);
+  if (updated.error || updated.data?.user?.id !== userId || (patch.email && updated.data?.user?.email?.toLowerCase() !== patch.email)) {
+    throw new ItAdminGuardError("auth_user_update_failed", "ระบบยังไม่ยืนยันการอัปเดตบัญชี Auth กรุณาตรวจข้อมูลล่าสุดก่อนลองใหม่", 409);
   }
   return { ok: true as const };
 }
@@ -464,8 +468,8 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const context = await requireItAdmin();
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return fail("invalid_body", "Request body is required.", 422);
+    const body = await readBoundedJson<Record<string, unknown> | null>(request, 32_768);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return fail("invalid_body", "Request body is required.", 422);
     const userId = text(body.user_id, 80);
     if (!userId) return fail("user_id_required", "user_id is required.", 422);
 
@@ -477,11 +481,72 @@ export async function PATCH(request: Request) {
     if (currentResult.error) throw new Error(currentResult.error.message);
     if (!currentResult.data) return fail("user_not_found", "User profile was not found.", 404);
 
+    if (body.action === "reset_login_password") {
+      if (Object.keys(body).some(key => !["action", "user_id", "password", "confirm_password"].includes(key))) {
+        return fail("credential_only_required", "เปลี่ยนรหัส Login แยกจากข้อมูลผู้ใช้และสิทธิ์", 422);
+      }
+      const input = parseOwnerCredential({ kind: "login_password", expected_owner_id: userId, secret: body.password, confirm_secret: body.confirm_password });
+      const rate = await enforceRateLimit({ namespace: "it_platform_user_password", key: context.auth.userId, max: 10, windowMs: 60_000, failClosedOnBackendError: true });
+      if (!rate.ok) return fail("rate_limited", "กรุณารอก่อนเปลี่ยนรหัสอีกครั้ง", 429);
+      const [primaryOwners, targetProfile, memberships] = await Promise.all([
+        context.supabase.from("tenants").select("id", { count: "exact", head: true }).eq("primary_owner_user_id", userId),
+        context.supabase.from("users_profiles").select("id,is_active,archived_at,platform_role").eq("id", userId).maybeSingle(),
+        context.supabase.from("user_branch_roles").select("tenant_id,role", { count: "exact" }).eq("user_id", userId).limit(1000)
+      ]);
+      if (primaryOwners.error || typeof primaryOwners.count !== "number" || targetProfile.error || memberships.error ||
+          memberships.count !== memberships.data?.length || userId === context.auth.userId ||
+          targetProfile.data?.is_active !== true || targetProfile.data?.archived_at !== null || targetProfile.data?.platform_role !== "tenant_user") {
+        return fail("credential_target_unconfirmed", "ไม่สามารถยืนยันบัญชีผู้ใช้สำหรับเปลี่ยนรหัสได้", 409);
+      }
+      if (primaryOwners.count > 0) {
+        return fail("primary_owner_credential_menu_required", "กรุณาเปลี่ยนรหัส Owner คนแรกจากเมนูร้านค้า เพื่อยืนยันร้านและ Owner โดยตรง", 409);
+      }
+      if (new Set((memberships.data ?? []).map(row => row.tenant_id)).size > 1) {
+        return fail("credential_shared_identity", "บัญชีเชื่อมโยงหลายร้าน จึงไม่เปลี่ยนรหัสจากเมนูนี้", 409);
+      }
+      // A non-primary Owner within one store retains the existing IT password-reset flow.
+      // If a store has no canonical first Owner, fail closed rather than bypassing protection.
+      const ownerMembership = memberships.data?.find(row => row.role === "owner");
+      if (ownerMembership) {
+        const canonical = await context.supabase.from("tenants").select("primary_owner_user_id")
+          .eq("id", ownerMembership.tenant_id).maybeSingle();
+        if (canonical.error || !canonical.data?.primary_owner_user_id || canonical.data.primary_owner_user_id === userId) {
+          return fail("owner_reference_unconfirmed", "ไม่สามารถยืนยัน Owner คนแรกของร้านได้ กรุณาตรวจข้อมูลเจ้าของร้านก่อน", 409);
+        }
+      }
+      const auth = context.supabase.auth.admin;
+      const currentAuth = await auth.getUserById(userId);
+      const authUser = currentAuth.data?.user;
+      if (currentAuth.error || authUser?.id !== userId || !authUser.email ||
+          authUser.email.toLowerCase() !== String(currentResult.data.email ?? "").toLowerCase() ||
+          ["it_admin", "it_support"].includes(String(authUser.app_metadata?.platform_role))) {
+        return fail("auth_user_missing_or_mismatch", "ไม่สามารถยืนยันบัญชี Auth ของผู้ใช้นี้", 409);
+      }
+      await persistOwnerLoginPassword(userId, input.secret, async password => {
+        const result = await auth.updateUserById(userId, { password });
+        return result.error ? null : result.data?.user?.id ?? null;
+      }, async () => {
+        const result = await auth.getUserById(userId);
+        return result.error ? null : result.data?.user?.id ?? null;
+      });
+      await appendAuditLog({
+        actorUserId: context.auth.userId, actorRole: context.auth.platformRole,
+        action: "platform_user_password_reset", targetTable: "users_profiles", targetId: userId,
+        targetUserId: userId, module: "it_admin", metadata: { credential_kind: "login_password", verified: true },
+        ipAddress: context.requestMeta.ipAddress ?? undefined, userAgent: context.requestMeta.userAgent ?? undefined
+      });
+      const response = ok({ user: currentResult.data, auth_sync: { ok: true }, credential_verified: true });
+      response.headers.set("cache-control", "private, no-store");
+      return response;
+    }
+    if (body.action !== undefined || (typeof body.password === "string" && body.password.length > 0)) {
+      return fail("credential_only_required", "กรุณาโหลดหน้าใหม่และเปลี่ยนรหัส Login แยกจากการบันทึกโปรไฟล์", 409);
+    }
+
     const fullName = text(body.full_name, 160);
     const normalizedEmail = email(body.email);
     const platformRole: PlatformRole = "tenant_user";
     const nextActive = parseBool(body.is_active, Boolean(currentResult.data.is_active));
-    const password = text(body.password, 128);
     const posPin = text(body.pos_pin, 12);
     const tenantId = text(body.tenant_id, 80);
     const branchId = text(body.branch_id, 80);
@@ -491,7 +556,6 @@ export async function PATCH(request: Request) {
 
     if (fullName && fullName.length < 2) return fail("user_name_required", "User name is required.", 422);
     if (normalizedEmail && !validEmail(normalizedEmail)) return fail("user_email_invalid", "User email is invalid.", 422);
-    if (password && !PASSWORD_PATTERN.test(password)) return fail("user_password_invalid", "Password must be at least 8 characters.", 422);
     if (employeeCode && !EMPLOYEE_CODE_PATTERN.test(employeeCode)) return fail("employee_code_invalid", "Employee code is invalid.", 422);
     if (posPin && !PIN_PATTERN.test(posPin)) return fail("pos_pin_invalid", "POS PIN must contain 4 to 8 digits.", 422);
     if (accountantAllBranches && branchRole !== "accountant") {
@@ -523,6 +587,17 @@ export async function PATCH(request: Request) {
     if (Object.keys(patch).length) {
       const updateResult = await context.supabase.from("users_profiles").update(patch).eq("id", userId).select("id,email,full_name,platform_role,is_active,created_at,updated_at").single();
       if (updateResult.error) throw new Error(updateResult.error.message);
+      const expected: Record<string, unknown> = { id: userId, platform_role: platformRole };
+      if (fullName) expected.full_name = fullName;
+      if (normalizedEmail) expected.email = normalizedEmail;
+      if (typeof body.is_active === "boolean") expected.is_active = nextActive;
+      if (!matchesPersistedFields(updateResult.data, expected)) return fail("user_profile_readback_failed", "ข้อมูลผู้ใช้หลังบันทึกไม่ตรงกับฐานข้อมูล", 409);
+      if (posPin) {
+        const actual = await context.supabase.from("users_profiles").select("pin_hash").eq("id", userId).maybeSingle();
+        if (actual.error || !actual.data?.pin_hash || !await bcrypt.compare(posPin, actual.data.pin_hash)) {
+          return fail("user_pin_readback_failed", "ไม่สามารถยืนยัน PIN หลังบันทึก", 409);
+        }
+      }
       updated = updateResult.data;
     }
 
@@ -546,7 +621,6 @@ export async function PATCH(request: Request) {
 
     const authSync = await syncAuthUser(context.supabase.auth.admin, userId, {
       email: normalizedEmail || undefined,
-      password: password || undefined,
       platformRole,
       isActive: typeof body.is_active === "boolean" ? nextActive : undefined,
       fullName: fullName || undefined
@@ -561,19 +635,20 @@ export async function PATCH(request: Request) {
       branchId: branchId || undefined,
       actorUserId: context.auth.userId,
       actorRole: context.auth.platformRole,
-      action: password ? "platform_user_password_reset" : nextActive ? "platform_user_updated" : "platform_user_disabled",
+      action: nextActive ? "platform_user_updated" : "platform_user_disabled",
       targetTable: "users_profiles",
       targetId: userId,
       targetUserId: userId,
       module: "it_admin",
       beforeData: currentResult.data,
-      afterData: { ...updated, password_reset: Boolean(password), pin_changed: Boolean(posPin), reason: text(body.reason, 240) || null },
+      afterData: { ...updated, password_reset: false, pin_changed: Boolean(posPin), reason: text(body.reason, 240) || null },
       ipAddress: context.requestMeta.ipAddress ?? undefined,
       userAgent: context.requestMeta.userAgent ?? undefined
     });
 
     return ok({ user: updated, auth_sync: authSync });
   } catch (error) {
+    if (error instanceof OwnerCredentialError) return fail(error.code, error.message, error.status);
     return guardItAdminError(error);
   }
 }

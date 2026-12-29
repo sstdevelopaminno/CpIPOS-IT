@@ -1,5 +1,6 @@
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
+import { matchesPersistedFields } from "@/lib/services/it-admin/verified-mutation";
 import { guardItAdminError, parseTenantParam, requireItAdmin } from "@/lib/it-admin-guard";
 
 type PolicyPayload = {
@@ -104,6 +105,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
 
     if (updateError) {
       throw new Error(updateError.message);
+    }
+    if (!matchesPersistedFields(updated, { ...patch, tenant_id: tenantId, branch_id: branchId })) {
+      return fail("login_policy_readback_failed", "นโยบาย Login หลังบันทึกไม่ตรงกับฐานข้อมูล", 409);
     }
 
     await appendAuditLog({
