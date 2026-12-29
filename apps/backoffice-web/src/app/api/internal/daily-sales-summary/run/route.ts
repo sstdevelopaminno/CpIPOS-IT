@@ -1,3 +1,4 @@
+import { loadDailySalesEmailCurrency } from "@/lib/services/it-admin/daily-sales-email-currency";
 import { NextResponse } from "next/server";
 import { buildDailySalesSummaryEmail, deliverCustomerEmail } from "@/lib/services/it-admin/customer-email-service";
 import { getPrimarySupabaseServiceClient } from "@/lib/supabase-admin";
@@ -92,6 +93,7 @@ export async function POST(request: Request) {
         storeName: row.store_name,
         ownerName: row.owner_name,
         businessDate: row.business_date,
+        currency: await loadDailySalesEmailCurrency(db, row.tenant_id, row.business_date, number(row.completed_count)),
         grossTotal: number(row.gross_total),
         completedCount: number(row.completed_count),
         netTotal: number(row.net_total),
