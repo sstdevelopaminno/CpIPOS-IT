@@ -4,6 +4,7 @@
  */
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
+import { matchesPersistedFields } from "@/lib/services/it-admin/verified-mutation";
 import { guardItAdminError, parseTenantParam, requireItAdmin } from "@/lib/it-admin-guard";
 import { POS_MENU_GROUPS, POS_MENU_POLICY_KEYS, normalizePosMenuVisibility } from "@/lib/pos-menu-visibility";
 import { getItQaMode } from "@/lib/server/internal-it-test-store";
@@ -108,19 +109,34 @@ export async function PUT(request: Request, context: { params: Promise<{ tenantI
         tenant_id: tenantId, menu_key: COMPAT_KEYS[key], is_enabled: after[key],
         updated_by: admin.auth.userId, updated_at: now
       }));
+    let persistedVisibility = before;
+    let persistedVersion = version(rows, contract.updated_at);
     if (changes.length) {
       const save = await admin.supabase.from("tenant_pos_menu_policies")
         .upsert(changes, { onConflict: "tenant_id,menu_key" });
       if (save.error) throw save.error;
+      const persisted = await load(admin, tenantId);
+      if (!persisted.contract || persisted.contract.id !== contract.id) {
+        return fail("menu_policy_readback_failed", "สัญญาร้านเปลี่ยนระหว่างบันทึก กรุณาโหลดข้อมูลใหม่", 409);
+      }
+      persistedVisibility = toLegacy(persisted.rows, persisted.isCustom, persisted.fullQa);
+      persistedVersion = version(persisted.rows, persisted.contract.updated_at);
+      const rowsByKey = new Map(persisted.rows.map(row => [row.menu_key, row]));
+      if (changes.some(change => !matchesPersistedFields(rowsByKey.get(change.menu_key), { menu_key: change.menu_key, is_enabled: change.is_enabled })) ||
+          !matchesPersistedFields(persistedVisibility, after)) {
+        return fail("menu_policy_readback_failed", "สถานะเมนูล่าสุดไม่ตรงกับที่บันทึก กรุณาโหลดข้อมูลใหม่", 409);
+      }
       await appendAuditLog({
         tenantId, actorUserId: admin.auth.userId, actorRole: "it_admin",
         action: "it_pos_menu_visibility_changed", targetTable: "tenant_pos_menu_policies",
-        beforeData: { visibility: before }, afterData: { visibility: after },
+        beforeData: { visibility: before }, afterData: { visibility: persistedVisibility },
         metadata: { source: "it_legacy_menu_visibility_adapter" },
         ipAddress: admin.requestMeta.ipAddress ?? undefined,
         userAgent: admin.requestMeta.userAgent ?? undefined
       });
     }
-    return ok({ visibility: after, updated_at: changes.length ? now : version(rows, contract.updated_at) });
+    const response = ok({ visibility: persistedVisibility, updated_at: persistedVersion });
+    response.headers.set("cache-control", "private, no-store");
+    return response;
   } catch (error) { return guardItAdminError(error); }
 }

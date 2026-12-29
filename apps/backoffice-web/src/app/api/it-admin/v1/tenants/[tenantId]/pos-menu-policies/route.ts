@@ -1,6 +1,7 @@
 import { readBoundedJson } from "@/lib/server/limited-json";
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
+import { matchesPersistedFields } from "@/lib/services/it-admin/verified-mutation";
 import { guardItAdminError, parseTenantParam, requireItAdmin } from "@/lib/it-admin-guard";
 import { POS_MENU_CATALOG, isPosMenuAlwaysEnabled, isValidPosMenuKey } from "@/lib/pos-menu-policy";
 import { resolvePosMenuAvailability, type FeatureFlag, type PlanFlag, type ContractStatus } from "@/lib/pos-menu-effective-state";
@@ -171,8 +172,11 @@ export async function PATCH(request: Request, context: { params: Promise<{ tenan
         tenant_id: tenantId, menu_key: key, is_enabled: body.is_enabled,
         updated_by: admin.auth.userId, updated_at: new Date().toISOString()
       }, { onConflict: "tenant_id,menu_key" })
-      .select("menu_key,is_enabled,updated_at").single();
-    if (next.error || !next.data) throw next.error ?? new Error("menu_policy_write_failed");
+      .select("tenant_id,menu_key,is_enabled,updated_at").single();
+    if (next.error) throw next.error;
+    if (!matchesPersistedFields(next.data, { tenant_id: tenantId, menu_key: key, is_enabled: body.is_enabled })) {
+      return fail("menu_policy_readback_failed", "สถานะเมนู POS ที่บันทึกไม่ตรงกับฐานข้อมูล", 409);
+    }
     await appendAuditLog({
       tenantId, actorUserId: admin.auth.userId, actorRole: "it_admin",
       action: "it_tenant_pos_menu_policy_changed",
@@ -183,7 +187,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ tenan
       ipAddress: admin.requestMeta.ipAddress ?? undefined,
       userAgent: admin.requestMeta.userAgent ?? undefined
     });
-    const response = ok({ tenant_id: tenantId, ...next.data });
+    const response = ok(next.data);
     response.headers.set("cache-control", "private, no-store");
     return response;
   } catch (error) { return guardItAdminError(error); }

@@ -1,6 +1,7 @@
 import { appendAuditLog } from "@/lib/audit-log";
 import { invalidateTenantFeatureGateCache } from "@/lib/feature-gate";
 import { fail, ok } from "@/lib/http";
+import { matchesPersistedFields } from "@/lib/services/it-admin/verified-mutation";
 import { guardItAdminError, parseTenantParam, requireItAdmin } from "@/lib/it-admin-guard";
 
 type FeaturePayload = {
@@ -233,6 +234,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
       updated = data;
     }
 
+    if (!matchesPersistedFields(updated, payload)) {
+      return fail("feature_readback_failed", "ค่าฟีเจอร์หลังบันทึกไม่ตรงกับฐานข้อมูล", 409);
+    }
     invalidateTenantFeatureGateCache(tenantId);
 
     await appendAuditLog({

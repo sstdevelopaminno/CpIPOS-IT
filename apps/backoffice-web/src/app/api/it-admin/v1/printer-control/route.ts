@@ -1,5 +1,6 @@
 import { appendAuditLog } from "@/lib/audit-log";
 import { fail, ok } from "@/lib/http";
+import { matchesPersistedFields } from "@/lib/services/it-admin/verified-mutation";
 import { assertItSupportAction, guardItAdminError, requireItAdmin } from "@/lib/it-admin-guard";
 import { enforceRateLimit, getClientIpAddress } from "@/lib/server/rate-limit";
 import { observedAgeMs, windowsPrintReadiness } from "@/lib/windows-print-health";
@@ -456,18 +457,29 @@ export async function PATCH(request:Request){
       const nextPaper=paper===58||paper===80?paper:Number(current.data.paper_width_mm);
       const active=typeof body?.active==="boolean"?body.active:Boolean(current.data.is_active);
       const status=normalizePrinterStatus(body?.status,current.data.status,active);
+      const profile=current.data.printer_profile_id
+        ? await db.from("printer_profiles").select("metadata").eq("id",current.data.printer_profile_id)
+          .eq("tenant_id",current.data.tenant_id).eq("branch_id",current.data.branch_id).maybeSingle()
+        : null;
+      if(current.data.printer_profile_id && (profile?.error || !profile?.data))
+        return fail("printer_profile_read_failed","ไม่สามารถยืนยันโปรไฟล์เครื่องพิมพ์ของร้านและสาขานี้",409);
       const update=await db.from("printer_devices").update({
         display_name:name,brand:text(body?.brand,100)||null,model:text(body?.model,120)||null,
         paper_width_mm:nextPaper,status,is_active:active,disconnected_at:active?null:new Date().toISOString(),updated_at:new Date().toISOString()
-      }).eq("id",id).select("id").single();
+      }).eq("id",id).eq("tenant_id",current.data.tenant_id).eq("branch_id",current.data.branch_id)
+        .select("id,tenant_id,branch_id,display_name,brand,model,paper_width_mm,status,is_active").single();
       if(update.error) throw update.error;
+      if(!matchesPersistedFields(update.data,{id,tenant_id:current.data.tenant_id,branch_id:current.data.branch_id,display_name:name,brand:text(body?.brand,100)||null,model:text(body?.model,120)||null,paper_width_mm:nextPaper,status,is_active:active}))
+        return fail("printer_readback_failed","ข้อมูลเครื่องพิมพ์หลังบันทึกไม่ตรงกับฐานข้อมูล",409);
       if(current.data.printer_profile_id){
-        const profile=await db.from("printer_profiles").select("metadata").eq("id",current.data.printer_profile_id).maybeSingle();
-        const metadata={...asRecord(profile.data?.metadata),it_admin_updated_at:new Date().toISOString()};
+        const metadata={...asRecord(profile?.data?.metadata),it_admin_updated_at:new Date().toISOString()};
         const profileUpdate=await db.from("printer_profiles").update({
           printer_name:name,paper_width_mm:nextPaper,enabled:active,metadata,updated_at:new Date().toISOString()
-        }).eq("id",current.data.printer_profile_id);
-        if(profileUpdate.error) throw profileUpdate.error;
+        }).eq("id",current.data.printer_profile_id).eq("tenant_id",current.data.tenant_id).eq("branch_id",current.data.branch_id)
+          .select("id,tenant_id,branch_id,printer_name,paper_width_mm,enabled").single();
+        if(profileUpdate.error) return fail("printer_profile_partial_write","บันทึกตัวเครื่องแล้ว แต่ยังไม่ยืนยันโปรไฟล์เครื่องพิมพ์ กรุณาโหลดสถานะล่าสุด",409);
+        if(!matchesPersistedFields(profileUpdate.data,{id:current.data.printer_profile_id,tenant_id:current.data.tenant_id,branch_id:current.data.branch_id,printer_name:name,paper_width_mm:nextPaper,enabled:active}))
+          return fail("printer_profile_readback_failed","ข้อมูลโปรไฟล์เครื่องพิมพ์หลังบันทึกไม่ตรงกับฐานข้อมูล",409);
       }
       await appendAuditLog({
         tenantId:String(current.data.tenant_id),branchId:String(current.data.branch_id),
@@ -487,8 +499,12 @@ export async function PATCH(request:Request){
     const allowed=new Set(["active","inactive","blocked"]);
     const nextStatus=allowed.has(status)?status:String(current.data.status);
     const name=text(body?.name,120)||String(current.data.agent_name);
-    const updated=await db.from("print_agents").update({agent_name:name,status:nextStatus,updated_at:new Date().toISOString()}).eq("id",id);
+    const updated=await db.from("print_agents").update({agent_name:name,status:nextStatus,updated_at:new Date().toISOString()})
+      .eq("id",id).eq("tenant_id",current.data.tenant_id).eq("branch_id",current.data.branch_id)
+      .select("id,tenant_id,branch_id,agent_name,status").single();
     if(updated.error) throw updated.error;
+    if(!matchesPersistedFields(updated.data,{id,tenant_id:current.data.tenant_id,branch_id:current.data.branch_id,agent_name:name,status:nextStatus}))
+      return fail("print_agent_readback_failed","ข้อมูล Print Agent หลังบันทึกไม่ตรงกับฐานข้อมูล",409);
     await appendAuditLog({
       tenantId:String(current.data.tenant_id),branchId:String(current.data.branch_id),
       actorUserId:context.auth.userId,actorRole:context.auth.platformRole,

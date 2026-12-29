@@ -1,4 +1,5 @@
 import "server-only";
+import { matchesPersistedFields } from "@/lib/services/it-admin/verified-mutation";
 
 import crypto from "node:crypto";
 import { appendAuditLog } from "@/lib/audit-log";
@@ -711,8 +712,11 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       logo_url: optionalText(input.logo_url, 1000),
       updated_at: now
     };
-    const { error } = await context.supabase.from("tenants").update(changes).eq("id", tenantId);
-    if (error) throw new Error(`tenant_profile_update_failed:${error.message}`);
+    const { data, error } = await context.supabase.from("tenants").update(changes).eq("id", tenantId)
+      .select("id,display_name,name,contact_phone,company_address,logo_url").single();
+    if (error || !matchesPersistedFields(data, { id: tenantId, display_name: changes.display_name, name: changes.name, contact_phone: changes.contact_phone, company_address: changes.company_address, logo_url: changes.logo_url })) {
+      throw new ItAdminGuardError("tenant_profile_update_unconfirmed", "ข้อมูลร้านที่บันทึกไม่ตรงกับฐานข้อมูล กรุณาโหลดใหม่", 409);
+    }
     await audit(context, tenantId, "tenant_profile_updated", "tenants", tenantId, asRecord(tenant), asRecord(changes));
   }
 
@@ -747,8 +751,11 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       is_active: typeof input.branch_active === "boolean" ? input.branch_active : before.data.is_active,
       updated_at: now
     };
-    const { error } = await context.supabase.from("branches").update(changes).eq("id", branchId).eq("tenant_id", tenantId);
-    if (error) throw new Error(`branch_update_failed:${error.message}`);
+    const { data, error } = await context.supabase.from("branches").update(changes).eq("id", branchId).eq("tenant_id", tenantId)
+      .select("id,tenant_id,name,address,is_active").single();
+    if (error || !matchesPersistedFields(data, { id: branchId, tenant_id: tenantId, name: changes.name, address: changes.address, is_active: changes.is_active })) {
+      throw new ItAdminGuardError("branch_update_unconfirmed", "ข้อมูลสาขาที่บันทึกไม่ตรงกับฐานข้อมูล กรุณาโหลดใหม่", 409);
+    }
     await audit(context, tenantId, "branch_updated", "branches", branchId, asRecord(before.data), asRecord(changes));
   }
 
@@ -1751,8 +1758,11 @@ export async function applyTenantControlAction(context: ItAdminContext, tenantId
       throw new ItAdminGuardError("deactivation_reason_required", "Reason is required when deactivating a store.", 422);
     }
     const changes = { is_active: nextActive, updated_at: now };
-    const { error } = await context.supabase.from("tenants").update(changes).eq("id", tenantId);
-    if (error) throw new Error(`tenant_status_update_failed:${error.message}`);
+    const { data, error } = await context.supabase.from("tenants").update(changes).eq("id", tenantId)
+      .select("id,is_active").single();
+    if (error || !matchesPersistedFields(data, { id: tenantId, is_active: nextActive })) {
+      throw new ItAdminGuardError("tenant_status_update_unconfirmed", "ไม่สามารถยืนยันสถานะเปิด/ปิดร้านหลังบันทึก", 409);
+    }
     await audit(context, tenantId, nextActive ? "tenant_reactivated" : "tenant_deactivated", "tenants", tenantId, asRecord(tenant), asRecord(changes), { admin_reason: reason || null });
   }
 

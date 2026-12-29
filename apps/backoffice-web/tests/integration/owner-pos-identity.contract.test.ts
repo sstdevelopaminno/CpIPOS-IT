@@ -6,6 +6,7 @@ function source(relativePath: string) {
 }
 
 const ownerRoute = source("../../src/app/api/it-admin/v1/tenants/[tenantId]/primary-owner/route.ts");
+const credentialService = source("../../src/lib/services/it-admin/owner-credential-service.ts");
 const ownerCard = source("../../src/components/it-admin/tenant-primary-owner-card.tsx");
 const preEntryAuth = source("../../src/lib/server/pre-entry-auth.ts");
 const authVerification = source("../../src/lib/server/auth-verification.ts");
@@ -19,7 +20,10 @@ describe("Owner POS login identity contract", () => {
     expect(ownerRoute).toContain('permission_role: "owner"');
     expect(ownerRoute).toContain('onConflict: "tenant_id,user_id"');
     expect(ownerRoute).toContain("owner_employee_code_conflict");
-    expect(ownerRoute).toContain("bcrypt.hash(ownerPin");
+    expect(credentialService).toContain("bcrypt.hash(ownerPin");
+    expect(credentialService).toContain("bcrypt.compare(ownerPin, persisted)");
+    expect(ownerRoute).toContain("export async function PATCH");
+    expect(ownerCard).toContain('kind: credentialKind, expected_owner_id: owner.user_id');
   });
 
   it("shows POS employee identity separately from Owner PIN and opens PIN as a dedicated dialog", () => {

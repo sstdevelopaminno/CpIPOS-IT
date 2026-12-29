@@ -1,4 +1,5 @@
 import { fail, ok } from "@/lib/http";
+import { matchesPersistedFields } from "@/lib/services/it-admin/verified-mutation";
 import { assertItSupportAction, guardItAdminError, requireItAdmin } from "@/lib/it-admin-guard";
 import { writeAuditLog } from "@/lib/server/audit-log";
 
@@ -129,8 +130,10 @@ export async function PATCH(request: Request) {
       if(status!=="open"&&status!=="resolved")return fail("incident_status_invalid","สถานะไม่ถูกต้อง",422);
       const result=await context.supabase.from("pos_device_incidents")
         .update({resolved_at:status==="resolved"?new Date().toISOString():null}).eq("id",id)
-        .select("tenant_id,branch_id").maybeSingle();
+        .select("id,tenant_id,branch_id,resolved_at").maybeSingle();
       if(result.error)throw result.error;
+      if(!result.data || result.data.id!==id || Boolean(result.data.resolved_at)!==(status==="resolved"))
+        return fail("incident_readback_failed","ไม่สามารถยืนยันสถานะ Incident หลังบันทึก",409);
       await writeAuditLog({
         tenantId:result.data?.tenant_id??null,branchId:result.data?.branch_id??null,
         actorUserId:context.auth.userId,actorRole:context.auth.platformRole,
@@ -157,8 +160,11 @@ export async function PATCH(request: Request) {
       resolved_at:status==="resolved"?(current.data.resolved_at??new Date().toISOString()):null,
       updated_by:context.auth.userId,updated_at:new Date().toISOString()
     };
-    const result=await context.supabase.from("it_manual_incidents").update(update).eq("id",id);
+    const result=await context.supabase.from("it_manual_incidents").update(update).eq("id",id)
+      .select("id,tenant_id,branch_id,severity,status,title,message,code").single();
     if(result.error)throw result.error;
+    if(!matchesPersistedFields(result.data,{id,tenant_id:tenantId,branch_id:branchId,severity,status,title,message,code}))
+      return fail("incident_readback_failed","ข้อมูล Incident หลังบันทึกไม่ตรงกับฐานข้อมูล",409);
     await writeAuditLog({
       tenantId,branchId,actorUserId:context.auth.userId,actorRole:context.auth.platformRole,
       action:"it_incident_updated",targetTable:"it_manual_incidents",targetId:id,targetType:"incident",

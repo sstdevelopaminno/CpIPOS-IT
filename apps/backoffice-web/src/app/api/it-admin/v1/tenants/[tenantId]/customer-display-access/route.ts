@@ -1,6 +1,7 @@
 import { appendAuditLog } from "@/lib/audit-log";
 import { hasBranchFeature, invalidateTenantFeatureGateCache } from "@/lib/feature-gate";
 import { fail, ok } from "@/lib/http";
+import { matchesPersistedFields } from "@/lib/services/it-admin/verified-mutation";
 import { guardItAdminError, parseTenantParam, requireItAdmin } from "@/lib/it-admin-guard";
 import { enforceRateLimit } from "@/lib/server/rate-limit";
 
@@ -47,8 +48,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ tenantId:
       .upsert({
         tenant_id: tenantId, branch_id: branchId, feature_code: FEATURE,
         is_enabled: body.enabled, source: "override", updated_at: new Date().toISOString()
-      }, { onConflict: "tenant_id,branch_id,feature_code" });
+      }, { onConflict: "tenant_id,branch_id,feature_code" })
+      .select("tenant_id,branch_id,feature_code,is_enabled").single();
     if (update.error) throw update.error;
+    if (!matchesPersistedFields(update.data, { tenant_id: tenantId, branch_id: branchId, feature_code: FEATURE, is_enabled: body.enabled })) {
+      return fail("feature_readback_failed", "ไม่สามารถยืนยันการตั้งค่าจอแสดงผลลูกค้าหลังบันทึก", 409);
+    }
     invalidateTenantFeatureGateCache(tenantId);
     await appendAuditLog({
       tenantId, branchId,
